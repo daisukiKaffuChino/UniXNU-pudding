@@ -40,18 +40,32 @@ m = re.search(r'"0x0", "0xfc800000", "0x0", "0x2b00000"', board)
 if not m:
     errors.append("board.toml bootimg.dtb_node splash reg must match 0xfc800000/0x2b00000")
 
-# 2. dram_size and owned_memory_size must agree
-ds = re.search(r'dram_size = "0x([0-9a-f]+)"', board)
-os_ = re.search(r'owned_memory_size = "0x([0-9a-f]+)"', board)
-if ds and os_ and ds.group(1) != os_.group(1):
-    errors.append("board.toml: dram_size and owned_memory_size disagree")
+# 2. Physical DRAM and DarwinBoot-owned memory are distinct ranges.
+ds = re.search(r'dram_size = "0x([0-9a-f]+)"', board, re.I)
+os_ = re.search(r'owned_memory_size = "0x([0-9a-f]+)"', board, re.I)
+dram_size = int(ds.group(1), 16) if ds else None
+owned_size = int(os_.group(1), 16) if os_ else None
+if dram_size is None:
+    errors.append("board.toml: payload.dram_size is missing or malformed")
+if owned_size is None:
+    errors.append("board.toml: payload.adt.owned_memory_size is missing or malformed")
+elif not 0x10000000 <= owned_size <= 0x200000000 or owned_size % 0x200000:
+    errors.append("board.toml: owned_memory_size must be 256 MiB..8 GiB in 2 MiB steps")
+if dram_size is not None and owned_size is not None and owned_size > dram_size:
+    errors.append("board.toml: owned_memory_size exceeds physical dram_size")
 
-# 3. memory node in dts must match dram window (name is the low 32 bits: node@<base & 0xffffffff>)
+# 3. The hardware DTS must describe the physical DRAM range, not the owned subrange.
 m = re.search(r'memory@([0-9a-f]+) \{[^}]*reg = <0x([0-9a-f]+) 0x([0-9a-f]+) 0x([0-9a-f]+) 0x([0-9a-f]+)>', dts, re.S)
-if m:
+if not m:
+    errors.append("dts: expected a single contiguous memory node with a 64-bit reg")
+else:
     base_hi, base_lo = int(m.group(2), 16), int(m.group(3), 16)
+    size_hi, size_lo = int(m.group(4), 16), int(m.group(5), 16)
     if ((base_hi << 32) | base_lo) & 0xFFFFFFFF != int(m.group(1), 16):
         errors.append("dts: memory node name and reg base disagree")
+    dts_size = (size_hi << 32) | size_lo
+    if dram_size is not None and dts_size != dram_size:
+        errors.append("dts: memory node size differs from board.toml dram_size")
 
 # 4. REQUIRED_ placeholders must not survive to a build
 for f, blob in (("board.toml", board),):

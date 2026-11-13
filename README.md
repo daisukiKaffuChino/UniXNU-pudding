@@ -38,7 +38,8 @@ The layout follows [UniXNU-sheng](https://github.com/UniXNU/UniXNU-sheng) and
 | `patches/xnu/series` | Board patches |
 | `proprietary-files.txt` | Firmware input paths |
 | `package/` | Device policy, display, input, and diagnostics |
-| `scripts/check-pudding.py` | Firmware preflight checks for board invariants |
+| `scripts/` | Preflight, UFS/APFS and verified-root tooling |
+| `docs/` | Storage bring-up plan |
 | `unixnu.lock` | Resolved source revisions |
 | `AGENTS.md` | Agent and maintainer instructions |
 | `local.toml.example` | Local path overrides template |
@@ -48,8 +49,9 @@ The layout follows [UniXNU-sheng](https://github.com/UniXNU/UniXNU-sheng) and
 - Components selected: `ArmDTPlatform`, `ArmCpu`, `SoftwareAES`, `XnuPrelink`,
   `DarwinBoot`, `VerifiedRoot`, `GopFramebuffer`, `AppleKeyStoreState`.
 - Kernel: `pudding_defconfig` enables CoreCrypto 14, pthread, the ARM DT
-  platform and ARMCPU, with a prelinked crypto bootstrap. `NATIVE_UFS` and
-  `NATIVE_ADRENO` stay disabled until the storage and GPU stages land.
+  platform and ARMCPU, with a prelinked crypto bootstrap. `NATIVE_UFS` stays
+  disabled because the pinned-file root device is a BSD driver; `NATIVE_ADRENO`
+  waits for the GPU stage.
 - Device tree: a 5 GiB memory window at `0x8c00000000`, the splash reservation
   at `0xfc800000`, all eight CPUs and UFS. GPU, touch and buttons remain
   commented out for later stages.
@@ -57,10 +59,13 @@ The layout follows [UniXNU-sheng](https://github.com/UniXNU/UniXNU-sheng) and
   volume is written to the inactive boot slot and read back by `PuddingUfsDxe`.
 - Firmware: expects a pudding UEFI fork at `Platforms/Xiaomi/puddingPkg`
   (not published yet).
+- Storage: `scripts/patch-pudding-ufs.py` generates the pinned-file BSD root
+  block device (`bsd/dev/pudding_ufs.c`, polled UFSHCI reads, `rd=puddingufs0`);
+  APFS itself comes from the prelinked kernelcache.
 - `feeds.toml` still carries `REQUIRED_SOC_COMMIT`, so `./unixnu fetch` cannot
   resolve the SoC source yet.
-- `porting.toml` marks every subsystem `planned`; only configuration, display,
-  input and GPU carry findings.
+- `porting.toml` marks storage `implemented`; the other subsystems remain
+  `planned`.
 
 ## Hardware notes
 

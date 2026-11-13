@@ -38,7 +38,8 @@
 | `patches/xnu/series` | 板级补丁 |
 | `proprietary-files.txt` | 固件输入路径 |
 | `package/` | 设备策略、显示、输入与诊断 |
-| `scripts/check-pudding.py` | 固件预检（板级不变量） |
+| `scripts/` | 预检、UFS/APFS 与 verified-root 工具 |
+| `docs/` | 存储 bring-up 计划 |
 | `unixnu.lock` | 已解析的源码版本 |
 | `AGENTS.md` | 维护者与 agent 指引 |
 | `local.toml.example` | 本地路径覆盖模板 |
@@ -48,18 +49,20 @@
 - 已选组件：`ArmDTPlatform`、`ArmCpu`、`SoftwareAES`、`XnuPrelink`、
   `DarwinBoot`、`VerifiedRoot`、`GopFramebuffer`、`AppleKeyStoreState`。
 - 内核：`pudding_defconfig` 启用 CoreCrypto 14、pthread、ARM DT platform 与
-  ARMCPU，crypto 使用 prelinked bootstrap。`NATIVE_UFS` 与 `NATIVE_ADRENO`
-  在存储、GPU 阶段落地前保持关闭。
+  ARMCPU，crypto 使用 prelinked bootstrap。`NATIVE_UFS` 保持关闭，因为
+  pinned-file root 设备走 BSD 驱动；`NATIVE_ADRENO` 留待 GPU 阶段。
 - 设备树：`0x8c00000000` 处 5 GiB 内存窗口、`0xfc800000` 的 splash 保留区、
   全部八核与 UFS。GPU、触摸与按键仍被注释，留待后续阶段。
 - Payload：64 MiB 的 `PUDDINGESP` 卷。ABL 会丢弃 boot ramdisk，因此该卷写入
   非活动 boot 槽，由 `PuddingUfsDxe` 读回。
 - 固件：需要 pudding 的 UEFI fork，位于 `Platforms/Xiaomi/puddingPkg`
   （尚未发布）。
+- 存储：`scripts/patch-pudding-ufs.py` 生成 pinned-file 的 BSD root 块设备
+  （`bsd/dev/pudding_ufs.c`，轮询 UFSHCI 读取，`rd=puddingufs0`）；APFS 由
+  prelinked kernelcache 提供。
 - `feeds.toml` 仍为 `REQUIRED_SOC_COMMIT`，因此 `./unixnu fetch` 尚无法解析
   SoC 源。
-- `porting.toml` 中所有子系统均为 `planned`；仅 configuration、display、
-  input、GPU 带有 findings。
+- `porting.toml` 中 storage 为 `implemented`，其余子系统仍为 `planned`。
 
 ## 硬件要点
 

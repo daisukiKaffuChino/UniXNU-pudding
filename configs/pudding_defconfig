@@ -5,7 +5,12 @@ CONFIG_XNU_SOURCE_PTHREAD=y
 CONFIG_XNU_ARM_DT_PLATFORM=y
 CONFIG_XNU_ARMCPU=y
 CONFIG_XNU_CRYPTO_BOOTSTRAP="prelinked"
-# Storage stage (PuddingUfs):
+# Storage stage: the pinned-file root block device is a plain BSD driver
+# (bsd/dev/pudding_ufs.c: own bdevsw, polled UFSHCI reads, rd=puddingufs0), so the
+# ShengUfs IOKit driver is NOT linked.  NativeUfsBlock subclasses IOBlockStorageDevice,
+# whose ABI only exists inside the prelinked IOStorageFamily kext; aliasing it needs the
+# macOS-only interface-audit.json, and pudding never links its own IOStorageFamily
+# (a local copy would duplicate the OSMetaClass names and panic during kext startup).
 # CONFIG_XNU_NATIVE_UFS is not set
 # GPU stage (Adreno840, pending component registration):
 # CONFIG_XNU_NATIVE_ADRENO is not set
