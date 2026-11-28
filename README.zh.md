@@ -20,7 +20,7 @@
 | 设备 | 小米 17，代号 `pudding`，p11u 系列 |
 | SoC | 高通 SM8850，八核 Oryon |
 | 内存 | 16 GB（实测 `MemTotal` 15,447,504 kB） |
-| 屏幕 | 1220x2656，DSC command mode，60/90/120 Hz |
+| 屏幕 | 1220x2656，DSC video mode，60/90/120 Hz |
 | 存储 | UFS |
 | 触摸 | 多供应商（FocalTech / Synaptics / Novatek）；实测机器为 QUP4 SE0 SPI 上的 Synaptics TCM |
 | GPU | Adreno 840v2，chip ID `0x44050a01` |
@@ -38,8 +38,10 @@
 | `patches/xnu/series` | 板级补丁 |
 | `proprietary-files.txt` | 固件输入路径 |
 | `package/` | 设备策略、显示、输入与诊断 |
-| `scripts/` | 预检、UFS/APFS 与 verified-root 工具 |
-| `docs/` | 存储 bring-up 计划 |
+| `drivers/` | 板级驱动（`PuddingWatchdog`） |
+| `device-dump/` | 验证抓取与测试记录 |
+| `scripts/` | 预检、UFS/APFS、verified-root、watchdog 与 tmpfs 工具 |
+| `docs/` | 移植笔记、存储与 Caches/tmpfs 计划 |
 | `unixnu.lock` | 已解析的源码版本 |
 | `AGENTS.md` | 维护者与 agent 指引 |
 | `local.toml.example` | 本地路径覆盖模板 |
@@ -60,6 +62,13 @@
 - 存储：`scripts/patch-pudding-ufs.py` 生成 pinned-file 的 BSD root 块设备
   （`bsd/dev/pudding_ufs.c`，轮询 UFSHCI 读取，`rd=puddingufs0`）；APFS 由
   prelinked kernelcache 提供。
+- Caches/tmpfs：Caches tmpfs 挂载、内核侧读写与 probe 清理已验证；`/tmp`、
+  `/var/run` 与 `/var/mobile/tmp` 的临时目录准备仍在 `dc_reset` 返回 `EINVAL`，
+  尚未进入用户态启动（见 `docs/CACHES_TMPFS.md`）。
+- 显示：内核控制台通过 `GopFramebuffer` 输出；Legacy display probe 在 SM8850 上
+  能完成注册，但尚未出现用户态画面。
+- Watchdog：`drivers/PuddingWatchdog.cpp` 与 `scripts/build-pudding-watchdog.py`
+  提供兼容性候选；签名客户端准入仍需在设备上验证。
 - `feeds.toml` 仍为 `REQUIRED_SOC_COMMIT`，因此 `./unixnu fetch` 尚无法解析
   SoC 源。
 - `porting.toml` 中 storage 为 `implemented`，其余子系统仍为 `planned`。

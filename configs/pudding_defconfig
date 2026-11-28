@@ -5,6 +5,7 @@ CONFIG_XNU_SOURCE_PTHREAD=y
 CONFIG_XNU_ARM_DT_PLATFORM=y
 CONFIG_XNU_ARMCPU=y
 CONFIG_XNU_CRYPTO_BOOTSTRAP="prelinked"
+CONFIG_XNU_EXTRA_LD_ARCHIVES="{tree}/build/pudding-watchdog/libPuddingWatchdog.a"
 # Storage stage: the pinned-file root block device is a plain BSD driver
 # (bsd/dev/pudding_ufs.c: own bdevsw, polled UFSHCI reads, rd=puddingufs0), so the
 # ShengUfs IOKit driver is NOT linked.  NativeUfsBlock subclasses IOBlockStorageDevice,

@@ -1,0 +1,16 @@
+diff --git a/iokit/Kernel/IOService.cpp b/iokit/Kernel/IOService.cpp
+--- a/iokit/Kernel/IOService.cpp
++++ b/iokit/Kernel/IOService.cpp
+@@ -6072,6 +6072,14 @@ IOService::copyExistingServices( OSDictionary * matching,
+ 		if ((str = OSDynamicCast(OSString, obj))) {
+ 			const OSSymbol * sym = OSSymbol::withString(str);
+ 			OSMetaClass::applyToInstancesOfClassName(sym, instanceMatch, &ctx);
++			if (!ctx.result && sym->isEqualTo("IOWatchdog")) {
++				const OSSymbol * alt = OSSymbol::withCString("PuddingWatchdog");
++				if (alt) {
++					OSMetaClass::applyToInstancesOfClassName(alt, instanceMatch, &ctx);
++					alt->release();
++				}
++			}
+ 			sym->release();
+ 		} else {

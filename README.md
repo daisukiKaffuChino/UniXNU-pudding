@@ -20,7 +20,7 @@ The layout follows [UniXNU-sheng](https://github.com/UniXNU/UniXNU-sheng) and
 | Device | Xiaomi 17, codename `pudding`, p11u family |
 | SoC | Qualcomm SM8850, eight Oryon cores |
 | Memory | 16 GB (live `MemTotal` 15,447,504 kB) |
-| Display | 1220x2656, DSC command mode, 60/90/120 Hz |
+| Display | 1220x2656, DSC video mode, 60/90/120 Hz |
 | Storage | UFS |
 | Touch | Multi-sourced (FocalTech / Synaptics / Novatek); the live unit enumerates Synaptics TCM on QUP4 SE0 SPI |
 | GPU | Adreno 840v2, chip ID `0x44050a01` |
@@ -38,8 +38,10 @@ The layout follows [UniXNU-sheng](https://github.com/UniXNU/UniXNU-sheng) and
 | `patches/xnu/series` | Board patches |
 | `proprietary-files.txt` | Firmware input paths |
 | `package/` | Device policy, display, input, and diagnostics |
-| `scripts/` | Preflight, UFS/APFS and verified-root tooling |
-| `docs/` | Storage bring-up plan |
+| `drivers/` | Board drivers (`PuddingWatchdog`) |
+| `device-dump/` | Captured validation fixtures and test notes |
+| `scripts/` | Preflight, UFS/APFS, verified-root, watchdog and tmpfs tooling |
+| `docs/` | Porting notes, storage and Caches/tmpfs plans |
 | `unixnu.lock` | Resolved source revisions |
 | `AGENTS.md` | Agent and maintainer instructions |
 | `local.toml.example` | Local path overrides template |
@@ -62,6 +64,15 @@ The layout follows [UniXNU-sheng](https://github.com/UniXNU/UniXNU-sheng) and
 - Storage: `scripts/patch-pudding-ufs.py` generates the pinned-file BSD root
   block device (`bsd/dev/pudding_ufs.c`, polled UFSHCI reads, `rd=puddingufs0`);
   APFS itself comes from the prelinked kernelcache.
+- Caches/tmpfs: the Caches tmpfs mount, kernel-side reads/writes and probe cleanup
+  are verified; `/tmp`, `/var/run` and `/var/mobile/tmp` tempdir setup still
+  fails in `dc_reset` (`EINVAL`), so userland startup is not reached
+  (see `docs/CACHES_TMPFS.md`).
+- Display: the kernel console draws through `GopFramebuffer`; the Legacy display
+  probe reaches registration on SM8850, but no userland frame has been shown.
+- Watchdog: `drivers/PuddingWatchdog.cpp` and `scripts/build-pudding-watchdog.py`
+  provide a compatibility candidate; signed-client admission remains a device
+  test.
 - `feeds.toml` still carries `REQUIRED_SOC_COMMIT`, so `./unixnu fetch` cannot
   resolve the SoC source yet.
 - `porting.toml` marks storage `implemented`; the other subsystems remain

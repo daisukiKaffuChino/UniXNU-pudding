@@ -38,6 +38,8 @@ archives = [
   "build-software-aes-bindings.py",
   "build-mockfs-fixture.py",
   "build-libpthread-kernel.py",
+  "build-pudding-watchdog.py",
+  "stage-pudding-watchdog.py",
   "component:AppleKeyStoreState",
   # ShengUfs / VirtioMmioBlock are intentionally NOT linked yet: NativeUfsBlock
   # subclasses IOBlockStorageDevice, and that ABI lives only inside the prelinked

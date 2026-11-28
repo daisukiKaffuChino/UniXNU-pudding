@@ -1,0 +1,118 @@
+{
+  "python": "3.15.1 (tags/v3.15.1:c37e74c, Oct 21 2026, 06:24:08) [MSC v.1951 64 bit (AMD64)]",
+  "installer_sha256": "af6d555b16657dead570a33eb0410c9667fa9f192f72b427742f3d71ae3e4b95",
+  "candidate_sha256": "8354a6fde491cb7779928f7024700a1e21d44a83feb5af18610df11db5266bc8",
+  "active_inputs_sha256": {
+    "bsd/vfs/vfs_conf.c": "af107ea82287515fb8f53dd3bdb77bf637350cc6a4c8164fe42fe3fcc28369d6",
+    "bsd/conf/files": "1fe0386b8dd87433b1b3c95a6e20a296146b4310f0862d8eed0e3f4f43ac79ac"
+  },
+  "active_inputs_unchanged": true,
+  "results": [
+    {
+      "name": "fresh-default-check-write-idempotence",
+      "status": "PASS",
+      "log": "[would change] C:\\Users\\Konoh\\AppData\\Local\\Temp\\tzramfs-registration-fry8beyw\\tree\\bsd\\vfs\\vfs_conf.c\n[would change] C:\\Users\\Konoh\\AppData\\Local\\Temp\\tzramfs-registration-fry8beyw\\tree\\bsd\\conf\\files\n[would change] C:\\Users\\Konoh\\AppData\\Local\\Temp\\tzramfs-registration-fry8beyw\\tree\\bsd\\miscfs\\tzramfs\\tzramfs.c\nNote: registration only; no mount or prelaunch activation is installed.\n[changed] C:\\Users\\Konoh\\AppData\\Local\\Temp\\tzramfs-registration-fry8beyw\\tree\\bsd\\vfs\\vfs_conf.c\n[changed] C:\\Users\\Konoh\\AppData\\Local\\Temp\\tzramfs-registration-fry8beyw\\tree\\bsd\\conf\\files\n[changed] C:\\Users\\Konoh\\AppData\\Local\\Temp\\tzramfs-registration-fry8beyw\\tree\\bsd\\miscfs\\tzramfs\\tzramfs.c\nNote: registration only; no mount or prelaunch activation is installed.\nregistration already exact; no changes needed\nNote: registration only; no mount or prelaunch activation is installed.\n"
+    },
+    {
+      "name": "exact-installed-noop",
+      "status": "PASS",
+      "log": "registration already exact; no changes needed\nNote: registration only; no mount or prelaunch activation is installed.\nregistration already exact; no changes needed\nNote: registration only; no mount or prelaunch activation is installed.\nregistration already exact; no changes needed\nNote: registration only; no mount or prelaunch activation is installed.\n"
+    },
+    {
+      "name": "unrelated-edits",
+      "status": "PASS",
+      "log": "[would change] C:\\Users\\Konoh\\AppData\\Local\\Temp\\tzramfs-registration-bg06pqqt\\tree\\bsd\\vfs\\vfs_conf.c\n[would change] C:\\Users\\Konoh\\AppData\\Local\\Temp\\tzramfs-registration-bg06pqqt\\tree\\bsd\\conf\\files\n[would change] C:\\Users\\Konoh\\AppData\\Local\\Temp\\tzramfs-registration-bg06pqqt\\tree\\bsd\\miscfs\\tzramfs\\tzramfs.c\nNote: registration only; no mount or prelaunch activation is installed.\n[changed] C:\\Users\\Konoh\\AppData\\Local\\Temp\\tzramfs-registration-bg06pqqt\\tree\\bsd\\vfs\\vfs_conf.c\n[changed] C:\\Users\\Konoh\\AppData\\Local\\Temp\\tzramfs-registration-bg06pqqt\\tree\\bsd\\conf\\files\n[changed] C:\\Users\\Konoh\\AppData\\Local\\Temp\\tzramfs-registration-bg06pqqt\\tree\\bsd\\miscfs\\tzramfs\\tzramfs.c\nNote: registration only; no mount or prelaunch activation is installed.\nregistration already exact; no changes needed\nNote: registration only; no mount or prelaunch activation is installed.\n"
+    },
+    {
+      "name": "source-drift",
+      "status": "PASS",
+      "log": "error: candidate source SHA-256 mismatch: 0a1c20c99f83e7387aa3debd8e99d055db5e13f2047348822f1dce45cca81b35\nerror: candidate source SHA-256 mismatch: 0a1c20c99f83e7387aa3debd8e99d055db5e13f2047348822f1dce45cca81b35\n"
+    },
+    {
+      "name": "missing-anchor",
+      "status": "PASS",
+      "log": "error: missing or ambiguous compile source anchor\nerror: missing or ambiguous compile source anchor\n"
+    },
+    {
+      "name": "type-collision",
+      "status": "PASS",
+      "log": "error: filesystem type number collision: 0x70747a72\nerror: filesystem type number collision: 0x70747a72\n"
+    },
+    {
+      "name": "partial-extern",
+      "status": "PASS",
+      "log": "error: conflicting, duplicate, or altered registration\nerror: conflicting, duplicate, or altered registration\n"
+    },
+    {
+      "name": "partial-across-files",
+      "status": "PASS",
+      "log": "error: partial installation across registration, build list, and source\nerror: partial installation across registration, build list, and source\n"
+    },
+    {
+      "name": "missing-block-8",
+      "status": "PASS",
+      "log": "error: partial or duplicate registration\nerror: partial or duplicate registration\n"
+    },
+    {
+      "name": "duplicate-block-9",
+      "status": "PASS",
+      "log": "error: conflicting, duplicate, or altered registration\nerror: conflicting, duplicate, or altered registration\n"
+    },
+    {
+      "name": "missing-block-10",
+      "status": "PASS",
+      "log": "error: partial or duplicate registration\nerror: partial or duplicate registration\n"
+    },
+    {
+      "name": "duplicate-block-11",
+      "status": "PASS",
+      "log": "error: conflicting, duplicate, or altered registration\nerror: conflicting, duplicate, or altered registration\n"
+    },
+    {
+      "name": "missing-block-12",
+      "status": "PASS",
+      "log": "error: partial or duplicate registration\nerror: partial or duplicate registration\n"
+    },
+    {
+      "name": "duplicate-block-13",
+      "status": "PASS",
+      "log": "error: conflicting, duplicate, or altered registration\nerror: conflicting, duplicate, or altered registration\n"
+    },
+    {
+      "name": "missing-block-14",
+      "status": "PASS",
+      "log": "error: partial or duplicate registration\nerror: partial or duplicate registration\n"
+    },
+    {
+      "name": "duplicate-block-15",
+      "status": "PASS",
+      "log": "error: conflicting, duplicate, or altered registration\nerror: conflicting, duplicate, or altered registration\n"
+    },
+    {
+      "name": "missing-block-16",
+      "status": "PASS",
+      "log": "error: partial or duplicate registration\nerror: partial or duplicate registration\n"
+    },
+    {
+      "name": "duplicate-block-17",
+      "status": "PASS",
+      "log": "error: conflicting, duplicate, or altered registration\nerror: conflicting, duplicate, or altered registration\n"
+    },
+    {
+      "name": "flags",
+      "status": "PASS",
+      "log": "error: partial or duplicate registration\nerror: partial or duplicate registration\n"
+    },
+    {
+      "name": "compile-duplicate",
+      "status": "PASS",
+      "log": "error: partial, duplicate, or conflicting compile source\nerror: partial, duplicate, or conflicting compile source\n"
+    },
+    {
+      "name": "source-missing",
+      "status": "PASS",
+      "log": "error: partial installation across registration, build list, and source\nerror: partial installation across registration, build list, and source\n"
+    }
+  ],
+  "limitations": "No build, device operations or activation. Multi-file writes are not crash atomic; exclusive tree ownership required."
+}

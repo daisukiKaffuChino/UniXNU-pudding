@@ -65,4 +65,4 @@
 // &tlmm { status = "okay"; };
 
 // Panel (reference only, no driver yet): qcom,mdss_dsi_p3_42_02_0a_mp_dsc_vhm,
-//   1220x2656 @ 60/90/120 Hz, DSC command mode, ESD GPIO 97, MDSS IRQ SPI 115.
+//   1220x2656, DSC video mode, ESD GPIO 97, MDSS IRQ SPI 115.

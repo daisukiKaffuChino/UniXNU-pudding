@@ -1,0 +1,22 @@
+diff --git a/iokit/conf/files.arm64 b/iokit/conf/files.arm64
+--- a/iokit/conf/files.arm64
++++ b/iokit/conf/files.arm64
+@@ -9,2 +9,3 @@
+ # tightbeamc generated implementation files
+ ./Exclaves/IOService.tightbeam.c		optional iokitcpp config_exclaves
++iokit/Kernel/arm/PuddingWatchdog.cpp			optional iokitcpp
+diff --git a/iokit/KernelConfigTables.cpp b/iokit/KernelConfigTables.cpp
+--- a/iokit/KernelConfigTables.cpp
++++ b/iokit/KernelConfigTables.cpp
+@@ -104,5 +104,11 @@
+     "     'IOProviderClass' = IOPlatformExpertDevice;"
+     "     'IOProbeScore'    = 500:32;"
+     "   }"
+ #endif
++    ",{" 
++    "     'IOClass'         = PuddingWatchdog;"
++    "     'IOMatchCategory' = IOWatchdog;"
++    "     'IOProviderClass' = IOResources;"
++    "     'IOProbeScore'    = 1000:32;"
++    "   }"
+     ")";

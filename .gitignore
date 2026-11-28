@@ -4,3 +4,5 @@
 __pycache__/
 *.pyc
 .DS_Store
+/scripts/vendor/*/compile.stderr.txt
+/scripts/vendor/*/compile-command.json

@@ -1,0 +1,12 @@
+{
+  "preimages": {
+    "bsd/kern/kern_exec.c": "c38e1721d9cf7ec90b49e1832d232b58ce50438bdbcb1cf27429511e5c252673",
+    "bsd/kern/bsd_init.c": "56cb411b1b0ee5e16921767f0ed411ed9889c7c1e8177ba8bd6c7ced2bb1366d",
+    "bsd/miscfs/apfs/apfs_vfsops.c": "ef0c7e1cacf23a7ff5264506df965b78ae2513bf5eb022c17fcfd95f488bc271",
+    "bsd/conf/files": "1fe0386b8dd87433b1b3c95a6e20a296146b4310f0862d8eed0e3f4f43ac79ac"
+  },
+  "sources": {
+    "pudding_tz_boot.c": "b8a68d881362080a811ec8f3aeb2ec54884ad2a3224bbb5ec9f62b9630c6e0ee",
+    "pudding_tz_apfs_identity.inc": "f41a94b0daa7019f4700748560e3c60674b22b83ecad03d37b3368ac07aac793"
+  }
+}
