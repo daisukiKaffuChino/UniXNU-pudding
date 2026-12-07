@@ -590,7 +590,7 @@ ufs_find_apfs_partition(void)
 
 extern uint64_t pudding_log_bytes(void);
 void pudding_log_pump(void);
-extern volatile int pudding_sc536_trace_active;
+void pudding_log_puls(const char *stage);
 extern uint32_t pudding_log_ring_size(void);
 extern void pudding_log_copy(uint64_t offset, void *dst, size_t len);
 extern int hz;                                          /* sys/kernel.h */
@@ -977,47 +977,74 @@ pudding_log_flush_try(void)
 	return error;
 }
 
-void
-pudding_log_panic_flush_if_safe(void)
+static boolean_t
+pudding_log_puls_stage_matches(const char *stage, const char *expected)
 {
-	extern volatile unsigned int pudding_debugger_sync_clean;
-	extern volatile int pudding_sc536_trace_active;
-	int error;
-	boolean_t controller_idle;
-
-	if (!pudding_sc536_trace_active ||
-	    !os_atomic_load(&pudding_debugger_sync_clean, acquire) ||
-	    ml_get_interrupts_enabled() || !pudding_log.started ||
-	    !pudding_ufs.ready || pudding_ufs.hc == NULL) {
-		return;
+	if (stage == NULL || expected == NULL) {
+		return FALSE;
 	}
-	if (!lck_mtx_try_lock(&pudding_log_lock)) {
-		return;
+	while (*stage && *expected) {
+		if (*stage != *expected) {
+			return FALSE;
+		}
+		stage++;
+		expected++;
 	}
-	if (pudding_log.in_flush || !pudding_log.started || !pudding_ufs.ready) {
-		lck_mtx_unlock(&pudding_log_lock);
-		return;
-	}
-	if (!lck_mtx_try_lock(&pudding_ufs_cmd_lock)) {
-		lck_mtx_unlock(&pudding_log_lock);
-		return;
-	}
-	controller_idle = (ufs_read(UFS_HCE) & 1U) != 0 &&
-	    (ufs_read(UFS_HCS) & UFS_HCS_UCRDY) != 0 &&
-	    (ufs_read(UFS_UTRLDBR) & 1U) == 0 &&
-	    (ufs_read(UFS_UTRLRSR) & 1U) != 0;
-	if (!controller_idle) {
-		lck_mtx_unlock(&pudding_ufs_cmd_lock);
-		lck_mtx_unlock(&pudding_log_lock);
-		return;
-	}
-	extern void pudding_panic_snapshot_append_to_log(void);
-	pudding_panic_snapshot_append_to_log();
-	error = pudding_log_flush_locked(TRUE);
-	(void)error;
-	lck_mtx_unlock(&pudding_ufs_cmd_lock);
-	lck_mtx_unlock(&pudding_log_lock);
+	return *stage == '\0' && *expected == '\0';
 }
+
+static void
+pudding_log_puls_stage_mark(const char *stage)
+{
+#define PULS_STAGE(name) \
+	if (pudding_log_puls_stage_matches(stage, #name)) { \
+		pudding_fbcon_mark("[PULS] " #name "\n"); \
+		return; \
+	}
+	PULS_STAGE(entry)
+	PULS_STAGE(tmpfs-pre)
+	PULS_STAGE(tmpfs-post)
+	PULS_STAGE(dirs-pre)
+	PULS_STAGE(dirs-post)
+	PULS_STAGE(files-pre)
+	PULS_STAGE(files-post)
+	PULS_STAGE(probe-post)
+	PULS_STAGE(logram-pre)
+	PULS_STAGE(out-pre)
+	PULS_STAGE(exit)
+#undef PULS_STAGE
+	pudding_fbcon_mark("[PULS] unknown\n");
+}
+
+#define PULS_VALUE(name, value) do { \
+	pudding_fbcon_mark("[PULS] " #name "="); \
+	pudding_ufs_hex("PULS", (value)); \
+} while (0)
+
+void
+pudding_log_puls(const char *stage)
+{
+	uint64_t started = (uint64_t)pudding_log.started;
+	/* The log has no separate ready bit: this is its usable-ready predicate. */
+	uint64_t ready = (uint64_t)(pudding_log.started && pudding_ufs.ready);
+	uint64_t in_flush = (uint64_t)pudding_log.in_flush;
+	uint64_t seq = pudding_log.seq;
+	uint64_t flushed = pudding_log.flushed;
+	uint64_t total = pudding_log_bytes();
+	uint64_t ufs_ready = (uint64_t)pudding_ufs.ready;
+
+	pudding_log_puls_stage_mark(stage);
+	PULS_VALUE(started, started);
+	PULS_VALUE(ready, ready);
+	PULS_VALUE(in_flush, in_flush);
+	PULS_VALUE(seq, seq);
+	PULS_VALUE(flushed, flushed);
+	PULS_VALUE(total_bytes, total);
+	PULS_VALUE(ufsready, ufs_ready);
+}
+#undef PULS_VALUE
+
+
 
 static void pudding_psci_reset(void);
 
@@ -1054,7 +1081,7 @@ pudding_log_pump(void)
 		return;
 	}
 	pending = pudding_log_bytes() - pudding_log.flushed;
-	if (pending >= 256 || (pudding_sc536_trace_active && pending != 0)) {
+	if (pending >= 256) {
 		(void)pudding_log_flush_try();
 	}
 	/* the thread_call based watchdog never fires this early: honour

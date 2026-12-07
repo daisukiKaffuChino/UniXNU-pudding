@@ -35,6 +35,11 @@ _Static_assert(offsetof(struct vnode_attr, va_uid) == 0x44 &&
 
 extern int apfs_synth_mkdir(const char *path);
 extern int pudding_tz_authenticated_lower(vnode_t root, vnode_t lower);
+#if defined(PUDDING_VAR_OVERLAY_ENABLED) && PUDDING_VAR_OVERLAY_ENABLED
+extern int pudding_var_overlay_owns(vnode_t vnode);
+#else
+#define pudding_var_overlay_owns(vnode) 0
+#endif
 extern int pudding_caches_load_tmpfs(void);
 extern void pudding_fbcon_mark(const char *text);
 extern void pudding_ufs_hex(const char *tag, uint64_t value);
@@ -138,6 +143,7 @@ caches_apfs_dir(vnode_t root, const char *path, uint64_t expected,
     int error = vnode_lookup(path, VNODE_LOOKUP_NOFOLLOW, out, ctx);
     if (error) return error;
     if (!vnode_isdir(*out)) return ENOTDIR;
+    if (pudding_var_overlay_owns(*out)) return 0;
     error = pudding_tz_authenticated_lower(root, *out);
     if (error) return error;
 
@@ -182,8 +188,14 @@ pudding_caches_boot_prepare(user_addr_t scratch)
     phase = "check-absent";
     caches_trace_phase(phase);
     error = vnode_lookup(caches_mountpoint, VNODE_LOOKUP_NOFOLLOW, &existing, ctx);
-    if (error != ENOENT) {
-        if (!error) error = EEXIST;
+    if (!error && pudding_var_overlay_owns(existing) && vnode_isdir(existing)) {
+        vnode_put(existing);
+        existing = NULLVP;
+        error = 0;
+    } else if (!error) {
+        error = EEXIST;
+        goto out;
+    } else if (error != ENOENT) {
         goto out;
     }
     phase = "copy-args";
@@ -196,7 +208,7 @@ pudding_caches_boot_prepare(user_addr_t scratch)
     if (error) goto out;
     phase = "synth";
     caches_trace_phase(phase);
-    error = apfs_synth_mkdir(caches_mountpoint);
+    error = pudding_var_overlay_owns(library) ? 0 : apfs_synth_mkdir(caches_mountpoint);
     if (error) goto out;
     phase = "verify-covered";
     caches_trace_phase(phase);

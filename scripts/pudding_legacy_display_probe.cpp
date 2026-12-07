@@ -32,6 +32,9 @@ volatile uint32_t native_legacy_gpu_fallbacks,native_legacy_gpu_last_status;
 static IOService *activeLegacyDisplay;
 extern "C" void pudding_fbcon_release_scanout(void);
 extern "C" void pudding_fbcon_mark(const char *);
+extern "C" void thread_call_func_delayed(void (*)(void *, void *), void *, uint64_t);
+extern "C" void clock_interval_to_deadline(uint32_t, uint32_t, uint64_t *);
+static void startPudispHeartbeat(void);
 static IORegistryEntry *unitScaleChosen;
 static bool unitScaleAdded,unitRotationAdded;
 static void finishUnitScalePolicy(bool keep) {
@@ -90,7 +93,7 @@ static uint64_t probeNowUs(void) {uint64_t ns;absolutetime_to_nanoseconds(mach_a
 bool native_legacy_prepare_scanout(void) {
     native_legacy_prepare_calls=native_legacy_prepare_calls+1;native_legacy_prepare_reason=0;native_legacy_prepare_attempts=1;
     // The first system frame owns the panel: the console stops drawing for good (a panic reopens it).
-    if(native_legacy_prepare_calls==1)pudding_fbcon_mark("[PUDISP] scanout released to system frames\n");
+    if(native_legacy_prepare_calls==1){pudding_fbcon_mark("[PUDISP] scanout released to system frames\n");startPudispHeartbeat();}
     pudding_fbcon_release_scanout();
     return true;
 }
@@ -238,6 +241,11 @@ void native_legacy_swap_validation_observed(bool accepted,unsigned reason,const 
     native_legacy_swap_validation_calls=native_legacy_swap_validation_calls+1;
     native_legacy_swap_validation_result=accepted;native_legacy_swap_validation_reason=reason;
     native_legacy_swap_request=(uintptr_t)request;native_legacy_swap_surface=(uintptr_t)surface;
+    {
+        static uint32_t sv_ok_log,sv_rej_log;
+        if(accepted){if(sv_ok_log<4){++sv_ok_log;pudding_ufs_hex("PUDISP swap ok",native_legacy_swap_accepted_count);}}
+        else if(sv_rej_log<8){++sv_rej_log;pudding_ufs_hex("PUDISP swap rej",((uint64_t)reason<<32)|(uint32_t)native_legacy_swap_rejected_count);}
+    }
     native_legacy_swap_validation_checkpoint(accepted,reason,request,surface);
 }
 // Time of the pixel copy into the scanout buffer (counter ticks): swaps completed, last/maximum/sum, for the banner.
@@ -314,6 +322,52 @@ struct ClientStat {
     uintptr_t original_external,original_register;
 };
 static ClientStat seenClients[kSeenClients];static unsigned seenClientCount;
+extern "C" unsigned native_legacy_state_words(char *out,unsigned cap);
+extern "C" unsigned native_legacy_clients_dump(char *out,unsigned cap);
+static volatile int pudispDumpBusy;
+static volatile uint32_t pudispDumpTotal;
+static char pudispDumpBuf[1536];
+static char pudispStateBuf[256];
+static void dumpClientsNow(void) {
+    if(__atomic_exchange_n(&pudispDumpBusy,1,__ATOMIC_ACQUIRE)!=0)return;
+    pudding_fbcon_mark("[PUDISP-CLIENTS]\n");
+    if(native_legacy_clients_dump(pudispDumpBuf,sizeof(pudispDumpBuf))>0)pudding_fbcon_mark(pudispDumpBuf);
+    if(native_legacy_state_words(pudispStateBuf,sizeof(pudispStateBuf))>0) {
+        pudding_fbcon_mark("[PUDISP-STATE] ");
+        pudding_fbcon_mark(pudispStateBuf);
+        pudding_fbcon_mark("\n");
+    }
+    __atomic_store_n(&pudispDumpBusy,0,__ATOMIC_RELEASE);
+}
+static void dumpClientsToRing(void) {
+    if(__atomic_load_n(&pudispDumpTotal,__ATOMIC_RELAXED)>=12u)return;
+    if(__atomic_fetch_add(&pudispDumpTotal,1u,__ATOMIC_RELAXED)<12u)dumpClientsNow();
+}
+static volatile int pudispHbStarted;
+static volatile uint32_t pudispHbTicks;
+static void pudispHbTick(void *,void *) {
+    uint32_t n=__atomic_add_fetch(&pudispHbTicks,1u,__ATOMIC_RELAXED);
+    uint32_t c2calls=0,c2fails=0;
+    if(seenClientCount>=3){c2calls=seenClients[2].calls;c2fails=seenClients[2].fails;}
+    char line[192];
+    snprintf(line,sizeof(line),"[PUDISP-HB] n=%u swaps=%u ok=%u rej=%u copies=%llu ret=%u gen=%u/%u clients=%u c2=%u/%u\n",
+        n,native_legacy_swap_validation_calls,native_legacy_swap_accepted_count,native_legacy_swap_rejected_count,
+        (unsigned long long)native_legacy_copy_n,native_legacy_retirement_calls,
+        native_legacy_retired_generation,native_legacy_presented_generation,seenClientCount,c2calls,c2fails);
+    pudding_fbcon_mark(line);
+    if(n==1u || n==3u || n==6u)dumpClientsNow();
+    if(n<12u) {
+        uint64_t deadline=0;
+        clock_interval_to_deadline(30u,1000000000u,&deadline);
+        thread_call_func_delayed(pudispHbTick,nullptr,deadline);
+    }
+}
+static void startPudispHeartbeat(void) {
+    if(__atomic_exchange_n(&pudispHbStarted,1,__ATOMIC_ACQ_REL)!=0)return;
+    uint64_t deadline=0;
+    clock_interval_to_deadline(30u,1000000000u,&deadline);
+    thread_call_func_delayed(pudispHbTick,nullptr,deadline);
+}
 typedef IOReturn (*ExternalFn)(IOUserClient *,uint32_t,IOExternalMethodArguments *,IOExternalMethodDispatch *,OSObject *,void *);
 typedef IOReturn (*RegisterFn)(IOUserClient *,mach_port_t,UInt32,UInt32);
 static ClientStat *statFor(IOUserClient *client) {
@@ -339,7 +393,23 @@ static IOReturn wrappedExternal(IOUserClient *client,uint32_t selector,IOExterna
             if(at>=0){++stat->sel6_calls[at];if(status)++stat->sel6_fails[at];stat->sel6_status[at]=(uint32_t)status;}
         }
         ++stat->calls;if(status)++stat->fails;
-        if(selector<kSelectors){++stat->selector_calls[selector];if(status)++stat->selector_fails[selector];stat->selector_status[selector]=(uint32_t)status;}
+        bool firstSelFail=false;
+        if(selector<kSelectors){
+            ++stat->selector_calls[selector];
+            if(status){++stat->selector_fails[selector];firstSelFail=(stat->selector_fails[selector]==1u);}
+            stat->selector_status[selector]=(uint32_t)status;
+        }
+        if(firstSelFail) {
+            static volatile uint32_t failLines;
+            if(__atomic_fetch_add(&failLines,1u,__ATOMIC_RELAXED)<24u) {
+                char fline[96];
+                snprintf(fline,sizeof(fline),"[PUDISP-CALL] pid=%d sel=%u rc=0x%x calls=%u\n",stat->pid,selector,(unsigned)status,stat->calls);
+                pudding_fbcon_mark(fline);
+            }
+        }
+        if(stat->calls==1u || stat->calls==8u || stat->calls==32u || stat->calls==128u || (status!=0 && stat->fails==1u)) {
+            dumpClientsToRing();
+        }
     }
     return status;
 }
@@ -347,6 +417,7 @@ static IOReturn wrappedRegister(IOUserClient *client,mach_port_t port,UInt32 typ
     ClientStat *stat=statFor(client);
     IOReturn status=stat?reinterpret_cast<RegisterFn>(stat->original_register)(client,port,type,refCon):kIOReturnNotAttached;
     if(stat && stat->regs<kRegEvents){auto &e=stat->reg[stat->regs++];e.type=type;e.port=(uint64_t)(uintptr_t)port;e.ref=refCon;e.status=(uint32_t)status;}
+    if(stat && stat->regs==1u)dumpClientsToRing();
     return status;
 }
 static void interpose(IOUserClient *client,int pid) {
@@ -395,6 +466,7 @@ extern "C" unsigned native_legacy_clients_dump(char *out,unsigned cap) {
     return at;
 }
 void native_legacy_client_observed(IOReturn status,IOUserClient *client) {
+    if(native_legacy_client_calls<=16)pudding_ufs_hex("PUDISP client rc",((uint64_t)(uint32_t)native_legacy_client_pid<<32)|(uint32_t)status);
     if(client && !status)interpose(client,native_legacy_client_pid);
     native_legacy_client_status=status;native_legacy_client_object=(uintptr_t)client;
     if(client)strlcpy(native_legacy_client_class,client->getMetaClass()->getClassName(),sizeof(native_legacy_client_class));
@@ -415,24 +487,27 @@ __attribute__((noinline)) bool native_legacy_gop_mapping_observed(IOService *obj
     // only the published display-scale; the scanout copy still moves one actual pixel per pixel.
     if(enabled<1 || enabled>3 || phase!=4 || unitScaleChosen || PE_current_console(&video) ||
        video.v_width!=width || video.v_height!=height || video.v_rotate ||
-       mapping->getPhysicalAddress()!=video.v_baseAddr)return false;
+       mapping->getPhysicalAddress()!=video.v_baseAddr){pudding_ufs_hex("PUDISP unit-scale",((uint64_t)enabled<<32)|1u);return false;}
     // Explicit offline UI policy: `enabled` actual GOP scanout pixels per logical
     // point in each direction (1 = native pixels). This is not physical pixel density,
     // panel timing, an Apple device identity or a synthesized mode list.
     unitScaleChosen=IORegistryEntry::fromPath("/chosen",gIODTPlane);
     if(!unitScaleChosen || !publishOrMatchWord(unitScaleChosen,"display-scale",enabled,unitScaleAdded) ||
        !publishOrMatchWord(unitScaleChosen,"display-rotation",video.v_rotate,unitRotationAdded)) {
+        pudding_ufs_hex("PUDISP unit-scale",((uint64_t)enabled<<32)|3u);
         finishUnitScalePolicy(false);return false;
     }
     OSData *scale=OSDynamicCast(OSData,unitScaleChosen->getProperty("display-scale"));
     OSData *rotation=OSDynamicCast(OSData,unitScaleChosen->getProperty("display-rotation"));
     uint32_t actualScale=0,actualRotation=0;
     if(!scale || !rotation || scale->getLength()!=4 || rotation->getLength()!=4) {
+        pudding_ufs_hex("PUDISP unit-scale",((uint64_t)enabled<<32)|4u);
         finishUnitScalePolicy(false);return false;
     }
     memcpy(&actualScale,scale->getBytesNoCopy(),4);memcpy(&actualRotation,rotation->getBytesNoCopy(),4);
     native_legacy_chosen_scale=actualScale;native_legacy_chosen_rotation=actualRotation;
     native_legacy_unit_scale_status=actualScale==enabled && actualRotation==video.v_rotate?0:2;
+    pudding_ufs_hex("PUDISP unit-scale",((uint64_t)actualScale<<32)|(uint32_t)native_legacy_unit_scale_status);
     if(native_legacy_unit_scale_status){finishUnitScalePolicy(false);return false;}
     return true;
 }

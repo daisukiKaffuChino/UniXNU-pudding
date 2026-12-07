@@ -25,6 +25,11 @@ _Static_assert(sizeof(struct pudding_tempdirs_tmpfs_args) == 24, "21H461 tmpfs m
 
 extern int apfs_synth_mkdir(const char *path);
 extern int pudding_tz_authenticated_lower(vnode_t root, vnode_t lower);
+#if defined(PUDDING_VAR_OVERLAY_ENABLED) && PUDDING_VAR_OVERLAY_ENABLED
+extern int pudding_var_overlay_owns(vnode_t vnode);
+#else
+#define pudding_var_overlay_owns(vnode) 0
+#endif
 extern int pudding_caches_load_tmpfs(void);
 extern void pudding_fbcon_mark(const char *text);
 extern void pudding_ufs_hex(const char *tag, uint64_t value);
@@ -45,18 +50,18 @@ tempdirs_mount_one(vnode_t root, vnode_t parent, const char *path, uint64_t byte
     pudding_fbcon_mark("[PUTMP] phase=check-absent\n");
     error = vnode_lookup(path, VNODE_LOOKUP_NOFOLLOW, &existing, ctx);
     if (!error) {
-        vnode_put(existing);
-        return EEXIST;
+        lower = existing;
+        existing = NULLVP;
+    } else {
+        if (error != ENOENT) return error;
+        pudding_fbcon_mark("[PUTMP] phase=synthesize\n");
+        error = apfs_synth_mkdir(path);
+        if (error) return error;
+        error = vnode_lookup(path, VNODE_LOOKUP_NOFOLLOW, &lower, ctx);
+        if (error) return error;
     }
-    if (error != ENOENT) return error;
-
-    pudding_fbcon_mark("[PUTMP] phase=synthesize\n");
-    error = apfs_synth_mkdir(path);
-    if (error) return error;
-    error = vnode_lookup(path, VNODE_LOOKUP_NOFOLLOW, &lower, ctx);
-    if (error) return error;
     if (!vnode_isdir(lower) || vnode_mount(lower) != vnode_mount(parent) ||
-        pudding_tz_authenticated_lower(root, lower) != 0) {
+        (!pudding_var_overlay_owns(lower) && pudding_tz_authenticated_lower(root, lower) != 0)) {
         error = EAUTH;
         goto out;
     }
@@ -159,7 +164,15 @@ pudding_tempdirs_boot_prepare(user_addr_t scratch)
     phase = "var";
     error = vnode_lookup("/private/var", VNODE_LOOKUP_NOFOLLOW, &parent, ctx);
     if (error) goto out;
-    if (!vnode_isdir(parent) || pudding_tz_authenticated_lower(root, parent) != 0) {
+    if (vnode_mount(parent) && (vfs_flags(vnode_mount(parent)) & MNT_UNION)) {
+        vnode_t lower_parent = NULLVP;
+        error = lookup_traverse_union(parent, &lower_parent, ctx);
+        if (error) goto out;
+        vnode_put(parent);
+        parent = lower_parent;
+    }
+    if (!vnode_isdir(parent) || (!pudding_var_overlay_owns(parent) &&
+        pudding_tz_authenticated_lower(root, parent) != 0)) {
         error = EAUTH;
         goto out;
     }
@@ -171,7 +184,8 @@ pudding_tempdirs_boot_prepare(user_addr_t scratch)
     error = vnode_lookup(tempdirs_mobile_parent, VNODE_LOOKUP_NOFOLLOW, &mobile_parent, ctx);
     if (error) goto out;
     if (!vnode_isdir(mobile_parent) || vnode_mount(mobile_parent) != vnode_mount(parent) ||
-        pudding_tz_authenticated_lower(root, mobile_parent) != 0) {
+        (!pudding_var_overlay_owns(mobile_parent) &&
+        pudding_tz_authenticated_lower(root, mobile_parent) != 0)) {
         error = EAUTH;
         goto out;
     }
@@ -180,6 +194,24 @@ pudding_tempdirs_boot_prepare(user_addr_t scratch)
     error = tempdirs_mount_one(root, mobile_parent, tempdirs_mobile, TEMPDIRS_MOBILE_BYTES,
         4096, scratch, ctx, &mobile_mount);
     if (error) goto rollback;
+    {
+        vnode_t mobile_root = NULLVP;
+        int attr_err = vnode_lookup(tempdirs_mobile, VNODE_LOOKUP_NOFOLLOW, &mobile_root, ctx);
+        if (!attr_err) {
+            struct vnode_attr attr;
+            VATTR_INIT(&attr);
+            VATTR_SET(&attr, va_uid, 501);
+            VATTR_SET(&attr, va_gid, 501);
+            VATTR_SET(&attr, va_mode, 01777);
+            attr_err = vnode_setattr(mobile_root, &attr, ctx);
+            vnode_put(mobile_root);
+        }
+        pudding_ufs_hex("PUTMP mobile attr rc", (uint64_t)(int64_t)attr_err);
+        if (attr_err) {
+            error = attr_err;
+            goto rollback;
+        }
+    }
 
     phase = "dirs-cleaner";
     error = tempdirs_mount_one(root, parent, tempdirs_cleaner, TEMPDIRS_CLEANER_BYTES,

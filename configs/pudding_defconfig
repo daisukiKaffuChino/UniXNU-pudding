@@ -5,7 +5,13 @@ CONFIG_XNU_SOURCE_PTHREAD=y
 CONFIG_XNU_ARM_DT_PLATFORM=y
 CONFIG_XNU_ARMCPU=y
 CONFIG_XNU_CRYPTO_BOOTSTRAP="prelinked"
-CONFIG_XNU_EXTRA_LD_ARCHIVES="{tree}/build/pudding-watchdog/libPuddingWatchdog.a"
+CONFIG_XNU_NATIVE_AKS_STATE=y
+CONFIG_XNU_EXTRA_LD_ARCHIVES="{tree}/build/apple-key-store-state/libAppleKeyStoreState.a {tree}/build/pudding-aks-callbacks/libPuddingAksCallbacks.a"
+# Data consumer uses DarwinBoot dense RAMDisk -> XNU mdev (/dev/md0); this UUID is the 3 GiB fixture only.
+CONFIG_XNU_PUDDING_UFS_OWNER_MANIFEST=y
+CONFIG_XNU_OWNER_BOOT_MANIFEST=y
+CONFIG_XNU_OWNER_DATA_MOUNT=y
+CONFIG_XNU_OWNER_DATA_VOLUME_UUID="18AB5557-DC2D-469B-8758-855E60F5B0DF"
 # Storage stage: the pinned-file root block device is a plain BSD driver
 # (bsd/dev/pudding_ufs.c: own bdevsw, polled UFSHCI reads, rd=puddingufs0), so the
 # ShengUfs IOKit driver is NOT linked.  NativeUfsBlock subclasses IOBlockStorageDevice,

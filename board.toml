@@ -11,11 +11,10 @@ description = "Xiaomi 17 (pudding, qcom,canoe, SM8850)"
 kit = "pudding"
 
 [components]
-# Stage S1-S6 core path plus native storage. The pinned-file root block device is a
-# BSD driver (bsd/dev/pudding_ufs.c); the APFS filesystem itself comes from the
-# prelinked kernelcache (com.apple.filesystems.apfs). All IDs are registered in
-# UniXNU components.toml.
-include = ["ArmDTPlatform", "ArmCpu", "SoftwareAES", "XnuPrelink", "DarwinBoot", "VerifiedRoot", "GopFramebuffer", "AppleKeyStoreState"]
+# Stage S1-S6 core path plus native storage. ShengUfs publishes the root IOMedia from
+# the window table; the APFS filesystem itself comes from the prelinked kernelcache
+# (com.apple.filesystems.apfs). All IDs are registered in UniXNU components.toml.
+include = ["ArmDTPlatform", "ArmCpu", "SoftwareAES", "RamBlock", "XnuPrelink", "DarwinBoot", "VerifiedRoot", "GopFramebuffer", "AppleKeyStoreState"]
 # Stage S7 additions (register new component IDs in upstream components.toml first):
 # "PuddingUfs", "PuddingKeyInputDxe", "PuddingHidInput", "FocalTouch", "QcomGeniSpi",
 # "Adreno840", "AdrenoMetal", "AdrenoPM4", "AdrenoFirmware", "ArmSmmu4K", "AirNir", "Sm8850Platform"
@@ -24,8 +23,9 @@ include = ["ArmDTPlatform", "ArmCpu", "SoftwareAES", "XnuPrelink", "DarwinBoot",
 defconfig = "pudding_defconfig"
 config_fragments = ["arch:configs/common.config", "soc:configs/sm8850.config", "os:configs/ipados.config"]
 patch_series = ["arch:patches/xnu/series", "soc:patches/xnu/series", "os:patches/xnu/series", "device:patches/xnu/series"]
+source_staging = ["stage-pudding-watchdog.py"]
 # archive_plan: every selected component with build_stage=kernel must appear.
-# Stage S1-S6 components only (ArmDTPlatform/ArmCpu/SoftwareAES/AppleKeyStoreState);
+# Stage S1-S6 components (ArmDTPlatform/ArmCpu/SoftwareAES/AppleKeyStoreState/RamBlock);
 # VerifiedRoot is build_stage=payload, XnuPrelink is a tool, DarwinBoot/GopFramebuffer are firmware.
 # XNU_SOURCE_MOCKFS=y comes from the os profile (ipados.config) -> build-mockfs-fixture.py is required
 # for the mockfs_mountroot/mockfs_vfsops/mockfs_vnodeop_opv_desc link symbols.
@@ -39,8 +39,9 @@ archives = [
   "build-mockfs-fixture.py",
   "build-libpthread-kernel.py",
   "build-pudding-watchdog.py",
-  "stage-pudding-watchdog.py",
   "component:AppleKeyStoreState",
+  "build-pudding-aks-callbacks.py",
+  "component:RamBlock",
   # ShengUfs / VirtioMmioBlock are intentionally NOT linked yet: NativeUfsBlock
   # subclasses IOBlockStorageDevice, and that ABI lives only inside the prelinked
   # IOStorageFamily kext. Aliasing it needs build/storage-abi/interface-audit.json,
@@ -107,14 +108,14 @@ dram_size = "0x140000000"
 kernel_args = ["-v", "debug=0x8", "-enable_kprintf_spam", "kt_fixed_zones=120",
                "-apfs_shared_datavolume", "rd=puddingufs0",
                "pudding_logsecs=3", "pudding_reboot_after=600", "pudding_probe=0",
-               "pudding_noamfi=0"]
+               "pudding_noamfi=0", "sheng-aks=1", "offline-key-events=1",
+               "offline-keystore=0"]
 # Restore AMFI/Sandbox exec-label callbacks now original trust is loaded; retain mount enforcement.
 # Original trust now enables full native4k signature preparation; allow time to process all subcaches.
 # native-ufs-root=1 / native-ufs-probe=10 stay off until bsd/dev/pudding_ufs.c exists.
 
-# [payload.install] needs a Data seed ramdisk (--data-ramdisk FILE, an external
-# input: the real iPad Data volume seed, not built here). Deferred until a seed
-# exists; the xnu/reset/shutdown menu entries remain available without it.
+# A packed scratch Data seed is supplied separately with --data-ramdisk. Pudding
+# has no selected persistent Data backend, so this volume is explicitly ephemeral.
 # [payload.install]
 # title = "Install and boot"
 # confirm = "ERASE all iPadOS user data and install again?"
@@ -130,8 +131,9 @@ owned_memory_size = "0x130000000"
 # OS volume of the iPadOS 17.7.11 build (apfs_vols2.py on the decoded image); the root
 # driver matches on this UUID so APFS mounts the right volume of the extent image.
 root_match_volume_uuid = "04769D26-2CA0-4825-B443-E2E5F88300F2"
-packed_data_ramdisk = true
-persistent_data = true
+# Dense expansion publishes RAMDisk to built-in mdev (/dev/md0); PackedRAMDisk needs the NativeRamBlock ABI.
+packed_data_ramdisk = false
+persistent_data = false
 unique_chip_id = "required"
 
 [bootimg]

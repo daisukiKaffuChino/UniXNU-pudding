@@ -2,6 +2,8 @@
 #include "pudding_logram_namespace.h"
 
 #include <kern/locks.h>
+#include <kern/thread.h>
+#include <machine/machine_routines.h>
 #include <sys/kpi_socket.h>
 #include <libkern/libkern.h>
 #include <mach/vm_param.h>
@@ -54,10 +56,39 @@ static struct mount_ticket ticket;
 static bool prepared;
 
 extern int pudding_tz_authenticated_lower(vnode_t, vnode_t);
+extern int pudding_var_overlay_owns(vnode_t);
 extern int pudding_logram_vnodes_init(mount_t, enum pudding_logram_scope);
 extern int pudding_logram_vnodes_dispose(mount_t);
 extern int pudding_logram_vnodes_root(mount_t, vnode_t *, vfs_context_t);
 int pudding_logram_boot_prepare(void);
+int pudding_logram_reset_after_var_overlay_failure(void);
+extern void pudding_ufs_hex(const char *, uint64_t);
+extern void pudding_log_pump(void);
+
+static void
+logram_value(unsigned index, char phase, const char *field, uint64_t value)
+{
+    char tag[32];
+    (void)snprintf(tag, sizeof(tag), "PULOG%u%c %s", index, phase, field);
+    pudding_ufs_hex(tag, value);
+}
+
+static void
+logram_rc(unsigned index, char phase, const char *field, int error)
+{
+    logram_value(index, phase, field, (uint64_t)(int64_t)error);
+}
+
+static void
+logram_breadcrumb(const char *step, uint64_t sequence)
+{
+    char tag[48];
+    (void)snprintf(tag, sizeof(tag), "PUB %s", step);
+    pudding_ufs_hex(tag, sequence);
+    pudding_ufs_hex("PUB thread", (uint64_t)(uintptr_t)current_thread());
+    pudding_ufs_hex("PUB irq context", (uint64_t)ml_at_interrupt_context());
+    pudding_ufs_hex("PUB irq enabled", (uint64_t)ml_get_interrupts_enabled());
+}
 
 /* vfs_mount is reachable from native VFS, but only the synchronous helper
  * may supply the exact retained covered vnode via this one-shot ticket.
@@ -127,90 +158,174 @@ struct vfsops pudding_logram_vfsops = {
 };
 
 static int
-check_metadata(vnode_t vp, uint64_t ino, const struct mount_spec *spec, vfs_context_t ctx)
+check_metadata(vnode_t vp, uint64_t ino, const struct mount_spec *spec, bool overlay,
+    vfs_context_t ctx)
 {
     struct vnode_attr attr;
     VATTR_INIT(&attr);
-    VATTR_WANTED(&attr, va_fileid);
+    if (!overlay) VATTR_WANTED(&attr, va_fileid);
     VATTR_WANTED(&attr, va_uid);
     VATTR_WANTED(&attr, va_gid);
     VATTR_WANTED(&attr, va_mode);
     int error = vnode_getattr(vp, &attr, ctx);
     if (error) return error;
-    return VATTR_ALL_SUPPORTED(&attr) && attr.va_fileid == ino && attr.va_uid == 0 &&
+    if (!VATTR_IS_SUPPORTED(&attr, va_uid) || !VATTR_IS_SUPPORTED(&attr, va_gid) ||
+        !VATTR_IS_SUPPORTED(&attr, va_mode)) return EAUTH;
+    return (overlay || (VATTR_IS_SUPPORTED(&attr, va_fileid) && attr.va_fileid == ino)) &&
+        attr.va_uid == 0 &&
         attr.va_gid == spec->gid && (attr.va_mode & ALLPERMS) == spec->mode ? 0 : EAUTH;
 }
 
 /* Confirm EOF, exactly one '.' and '..', and nothing else. Both approved
  * directories fit in one bounded call; partial or malformed is not empty. */
 static int
-check_empty(vnode_t vp, vfs_context_t ctx)
+check_empty_impl(vnode_t vp, vfs_context_t ctx, unsigned index, char phase, bool diagnostics)
 {
+#define CHECK_EMPTY_RC(field, value) do { if (diagnostics) logram_rc(index, phase, field, value); } while (0)
+#define CHECK_EMPTY_VALUE(field, value) do { if (diagnostics) logram_value(index, phase, field, value); } while (0)
     union { uint64_t aligned; char bytes[512]; } buffer;
-    int error;
+    bzero(buffer.bytes, sizeof(buffer.bytes));
+    int error, read_error = 0;
 #if CONFIG_MACF
     error = mac_vnode_check_readdir(ctx, vp);
+    CHECK_EMPTY_RC("mac readdir rc", error);
     if (error) return error;
 #endif
     error = vnode_authorize(vp, NULL, KAUTH_VNODE_LIST_DIRECTORY, ctx);
+    CHECK_EMPTY_RC("authorize rc", error);
     if (error) return error;
     uio_t uio = uio_create(1, 0, UIO_SYSSPACE, UIO_READ);
-    if (!uio) return ENOMEM;
+    if (!uio) {
+        CHECK_EMPTY_RC("uio create rc", ENOMEM);
+        return ENOMEM;
+    }
     error = uio_addiov(uio, CAST_USER_ADDR_T(buffer.bytes), sizeof(buffer.bytes));
+    CHECK_EMPTY_RC("uio addiov rc", error);
     int eof = 0, count = 0;
-    if (!error) error = VNOP_READDIR(vp, uio, 0, &eof, &count, ctx);
+    if (!error) read_error = VNOP_READDIR(vp, uio, 0, &eof, &count, ctx);
     user_ssize_t left = uio_resid(uio);
     uio_free(uio);
+    CHECK_EMPTY_RC("readdir rc", read_error);
+    CHECK_EMPTY_VALUE("empty eof", (uint64_t)(int64_t)eof);
+    CHECK_EMPTY_VALUE("empty count", (uint64_t)(int64_t)count);
+    CHECK_EMPTY_VALUE("empty left", (uint64_t)(int64_t)left);
+
+    const size_t header = offsetof(struct dirent, d_name);
+    size_t used = 0;
+    if (left >= 0 && (uint64_t)left <= sizeof(buffer.bytes)) {
+        used = sizeof(buffer.bytes) - (size_t)left;
+    }
+    unsigned entries = 0;
+    for (size_t p = 0; p < used && entries < 4;) {
+        if (used - p < header + 2) break;
+        const struct dirent *d = (const struct dirent *)(const void *)(buffer.bytes + p);
+        char field[16];
+        (void)snprintf(field, sizeof(field), "d%u ino", entries);
+        CHECK_EMPTY_VALUE(field, (uint64_t)d->d_ino);
+        (void)snprintf(field, sizeof(field), "d%u reclen", entries);
+        CHECK_EMPTY_VALUE(field, d->d_reclen);
+        (void)snprintf(field, sizeof(field), "d%u type", entries);
+        CHECK_EMPTY_VALUE(field, d->d_type);
+        (void)snprintf(field, sizeof(field), "d%u namlen", entries);
+        CHECK_EMPTY_VALUE(field, d->d_namlen);
+        ++entries;
+        if (d->d_reclen < header + 2 || d->d_reclen > used - p) break;
+        p += d->d_reclen;
+    }
+    CHECK_EMPTY_VALUE("empty entries", entries);
+
     if (error) return error;
-    if (!eof || count != 2 || left < 0 || (uint64_t)left > sizeof(buffer.bytes)) return EAUTH;
-    size_t used = sizeof(buffer.bytes) - (size_t)left;
+    if (read_error) return read_error;
+    int result = (!eof || count != 2 || left < 0 ||
+        (uint64_t)left > sizeof(buffer.bytes)) ? EAUTH : 0;
     unsigned dots = 0;
-    for (size_t p = 0; p < used;) {
-        const size_t header = offsetof(struct dirent, d_name);
+    for (size_t p = 0; !result && p < used;) {
         const struct dirent *d = (const struct dirent *)(const void *)(buffer.bytes + p);
         if (used - p < header + 2 || d->d_reclen < header + 2 || d->d_reclen > used - p ||
             (d->d_reclen & 3u) || d->d_ino == 0 || d->d_type != DT_DIR ||
             d->d_namlen == 0 || d->d_namlen > 2 || header + (size_t)d->d_namlen + 1u > d->d_reclen ||
             d->d_name[0] != '.' || d->d_name[d->d_namlen] != '\0' ||
-            (d->d_namlen == 2 && d->d_name[1] != '.')) return EAUTH;
+            (d->d_namlen == 2 && d->d_name[1] != '.')) {
+            result = EAUTH;
+            break;
+        }
         unsigned bit = 1u << d->d_namlen;
-        if (dots & bit) return EAUTH;
+        if (dots & bit) {
+            result = EAUTH;
+            break;
+        }
         dots |= bit;
         p += d->d_reclen;
     }
-    return dots == 6u ? 0 : EAUTH;
+    if (!result && dots != 6u) result = EAUTH;
+    CHECK_EMPTY_RC("empty check rc", result);
+#undef CHECK_EMPTY_RC
+#undef CHECK_EMPTY_VALUE
+    return result;
+}
+
+static __attribute__((noinline)) int
+check_empty(vnode_t vp, vfs_context_t ctx)
+{
+    return check_empty_impl(vp, ctx, 0, 'P', false);
+}
+
+static int
+check_empty_diagnostic(vnode_t vp, vfs_context_t ctx, unsigned index, char phase)
+{
+    return check_empty_impl(vp, ctx, index, phase, true);
 }
 
 static int
 validate_lower(vnode_t root, mount_t original, const struct mount_spec *spec, struct stage *s,
-    vfs_context_t ctx)
+    vfs_context_t ctx, unsigned index)
 {
     struct nameidata nd;
     NDINIT(&nd, LOOKUP, OP_MOUNT, WANTPARENT | NOFOLLOW,
         UIO_SYSSPACE, CAST_USER_ADDR_T(spec->path), ctx);
+    logram_breadcrumb(index ? "namei1 pre" : "namei0 pre", 100 + index * 10);
     int error = namei(&nd);
+    logram_breadcrumb(index ? "namei1 post" : "namei0 post", 101 + index * 10);
+    logram_rc(index, 'V', "namei rc", error);
     if (error) return error;
     s->lower = nd.ni_vp;
     s->parent = nd.ni_dvp;
     nameidone(&nd);
-    if (!s->lower || !s->parent || !vnode_isdir(s->lower) ||
-        vnode_mount(s->parent) != original || vnode_mountedhere(s->lower)) return EAUTH;
-    error = pudding_tz_authenticated_lower(root, s->lower);
-    if (!error) error = check_metadata(s->lower, spec->inode, spec, ctx);
-    if (!error) error = check_empty(s->lower, ctx);
+    bool overlay = s->lower && s->parent && pudding_var_overlay_owns(s->lower) &&
+        pudding_var_overlay_owns(s->parent);
+    logram_value(index, 'V', "overlay", overlay);
+    error = (!s->lower || !s->parent || !vnode_isdir(s->lower) || vnode_mountedhere(s->lower) ||
+        vnode_mount(s->parent) != (overlay ? vnode_mount(s->lower) : original)) ? EAUTH : 0;
+    logram_rc(index, 'V', "type mount rc", error);
+    if (error) return error;
+    error = overlay ? 0 : pudding_tz_authenticated_lower(root, s->lower);
+    logram_rc(index, 'V', "authenticated rc", error);
+    if (error) return error;
+    error = check_metadata(s->lower, spec->inode, spec, overlay, ctx);
+    logram_rc(index, 'V', "metadata rc", error);
+    if (error) return error;
+    error = check_empty_diagnostic(s->lower, ctx, index, 'V');
+    logram_rc(index, 'V', "check empty rc", error);
     return error;
 }
 
 static int
-install(vnode_t root, const struct mount_spec *spec, struct stage *s, vfs_context_t ctx)
+install(vnode_t root, const struct mount_spec *spec, struct stage *s, vfs_context_t ctx, unsigned index)
 {
-    int error = pudding_tz_authenticated_lower(root, s->lower);
-    if (error || vnode_mountedhere(s->lower)) return error ? error : EBUSY;
+    int error = pudding_var_overlay_owns(s->lower) ? 0 :
+        pudding_tz_authenticated_lower(root, s->lower);
+    logram_rc(index, 'I', "authenticated rc", error);
+    if (error) return error;
+    error = vnode_mountedhere(s->lower) ? EBUSY : 0;
+    logram_rc(index, 'I', "lower busy rc", error);
+    if (error) return error;
     lck_mtx_lock(&logram_mount_lock);
     ticket = (struct mount_ticket){.spec=spec,.lower=s->lower};
     lck_mtx_unlock(&logram_mount_lock);
     /* 0 kernel flags: retain native VFS/MAC authorization. */
+    logram_breadcrumb(index ? "mount1 pre" : "mount0 pre", 200 + index * 10);
     error = kernel_mount(LOGRAM_FS, s->parent, s->lower, spec->path, NULL, 0, LOGRAM_FLAGS, 0, ctx);
+    logram_breadcrumb(index ? "mount1 post" : "mount0 post", 201 + index * 10);
     lck_mtx_lock(&logram_mount_lock);
     if (!error) {
         s->published = true;
@@ -219,15 +334,28 @@ install(vnode_t root, const struct mount_spec *spec, struct stage *s, vfs_contex
     }
     ticket = (struct mount_ticket){0};
     lck_mtx_unlock(&logram_mount_lock);
+    logram_rc(index, 'I', "kernel mount rc", error);
     if (error) return error;
-    if (!s->owned || vnode_mountedhere(s->lower) != s->owned ||
+    error = (!s->owned || vnode_mountedhere(s->lower) != s->owned ||
         (vfs_flags(s->owned) & (LOGRAM_FLAGS | MNT_RDONLY)) != LOGRAM_FLAGS ||
-        strcmp(vfs_statfs(s->owned)->f_fstypename, LOGRAM_FS)) return EAUTH;
+        strcmp(vfs_statfs(s->owned)->f_fstypename, LOGRAM_FS)) ? EAUTH : 0;
+    logram_rc(index, 'I', "post mount rc", error);
+    if (error) return error;
     vnode_t ram_root = NULLVP;
     error = vnode_lookup(spec->path, VNODE_LOOKUP_NOFOLLOW, &ram_root, ctx);
-    if (!error && (!vnode_isvroot(ram_root) || vnode_mount(ram_root) != s->owned)) error = EAUTH;
-    if (!error) error = check_metadata(ram_root, 2, spec, ctx);
-    if (!error) error = check_empty(ram_root, ctx);
+    logram_rc(index, 'I', "post namei rc", error);
+    if (!error) {
+        error = (!vnode_isvroot(ram_root) || vnode_mount(ram_root) != s->owned) ? EAUTH : 0;
+        logram_rc(index, 'I', "post root rc", error);
+    }
+    if (!error) {
+        error = check_metadata(ram_root, 2, spec, false, ctx);
+        logram_rc(index, 'I', "post metadata rc", error);
+    }
+    if (!error) {
+        error = check_empty_diagnostic(ram_root, ctx, index, 'I');
+        logram_rc(index, 'I', "post empty rc", error);
+    }
     if (ram_root) vnode_put(ram_root);
     return error;
 }
@@ -490,34 +618,53 @@ revert_pair(struct stage *state, vfs_context_t ctx)
 int
 pudding_logram_boot_prepare(void)
 {
+    logram_breadcrumb("entry", 1);
+    logram_breadcrumb("lock pre", 2);
     lck_mtx_lock(&logram_mount_lock);
+    logram_breadcrumb("lock post", 3);
     bool already = prepared;
     prepared = true;
     lck_mtx_unlock(&logram_mount_lock);
-    if (already) return EALREADY;
+    if (already) {
+        logram_breadcrumb("already", 4);
+        return EALREADY;
+    }
     vfs_context_t ctx = vfs_context_kernel();
     vnode_t root = NULLVP;
     mount_t original = NULL;
     bool busy = false;
     struct stage state[sizeof(specs)/sizeof(specs[0])] = {0};
+    logram_breadcrumb("root pre", 10);
     int error = vnode_lookup("/", 0, &root, ctx);
+    logram_breadcrumb("root post", 11);
     if (!error) {
         original = vnode_mount(root);
-        error = original ? vfs_busy(original, LK_NOWAIT) : EAUTH;
+        if (original) {
+            logram_breadcrumb("busy pre", 12);
+            error = vfs_busy(original, LK_NOWAIT);
+            logram_breadcrumb("busy post", 13);
+        } else {
+            error = EAUTH;
+        }
         busy = !error;
     }
     /* Validate both retained lower vnodes before publishing either one. */
     for (unsigned i = 0; !error && i < sizeof(state)/sizeof(state[0]); ++i)
-        error = validate_lower(root, original, &specs[i], &state[i], ctx);
+        error = validate_lower(root, original, &specs[i], &state[i], ctx, i);
     for (unsigned i = 0; !error && i < sizeof(state)/sizeof(state[0]); ++i)
-        error = install(root, &specs[i], &state[i], ctx);
+        error = install(root, &specs[i], &state[i], ctx, i);
     if (busy) vfs_unbusy(original);
     /* Keep boot setup separate from the current-context I/O witnesses. */
-    for (unsigned i = 0; !error && i < sizeof(state)/sizeof(state[0]); ++i)
+    for (unsigned i = 0; !error && i < sizeof(state)/sizeof(state[0]); ++i) {
+        logram_breadcrumb(i ? "probe1 pre" : "probe0 pre", 300 + i * 10);
         error = probe_scope(&state[i], &specs[i], vfs_context_current());
+        logram_breadcrumb(i ? "probe1 post" : "probe0 post", 301 + i * 10);
+    }
     if (error) {
         int rollback = revert_pair(state, ctx);
         printf("[LOGRAM] setup=%d rollback=%d\n", error, rollback);
+        pudding_ufs_hex("[LOGRAM] setup", (uint64_t)(int64_t)error);
+        pudding_ufs_hex("[LOGRAM] rollback", (uint64_t)(int64_t)rollback);
         if (rollback) error = rollback;
     } else {
         printf("[LOGRAM] pre-init pair verified\n");
@@ -527,5 +674,70 @@ pudding_logram_boot_prepare(void)
         if (state[i].parent) vnode_put(state[i].parent);
     }
     if (root) vnode_put(root);
+    pudding_log_pump();
     return error;
+}
+
+/* M2b temporarily covers /private/var after this original APFS-backed pair
+ * has been validated. Unmount both exact owned filesystems so their approved
+ * child vnodes can be recreated on the authenticated tmpfs copy-up. */
+int
+pudding_logram_unmount_for_var_overlay(void)
+{
+    lck_mtx_lock(&logram_mount_lock);
+    bool ready = prepared;
+    lck_mtx_unlock(&logram_mount_lock);
+    if (!ready) return pudding_logram_reset_after_var_overlay_failure();
+
+    vfs_context_t ctx = vfs_context_kernel();
+    int error = 0;
+    for (unsigned i = 0; !error && i < sizeof(specs)/sizeof(specs[0]); ++i) {
+        vnode_t mounted_root = NULLVP;
+        error = vnode_lookup(specs[i].path, VNODE_LOOKUP_NOFOLLOW, &mounted_root, ctx);
+        if (error) break;
+        mount_t mounted = vnode_mount(mounted_root);
+        vnode_t covered = mounted ? vfs_vnodecovered(mounted) : NULLVP;
+        if (!mounted || strcmp(vfs_statfs(mounted)->f_fstypename, LOGRAM_FS) || !covered ||
+            vnode_mountedhere(covered) != mounted) {
+            error = EAUTH;
+        }
+        fsid_t fsid = {{0, 0}};
+        if (!error) fsid = vfs_statfs(mounted)->f_fsid;
+        vnode_put(mounted_root);
+        if (!error) {
+#if CONFIG_MACF
+            error = mac_mount_check_umount(ctx, mounted);
+#endif
+            if (!error) error = vfs_unmountbyfsid(&fsid, 0, ctx);
+        }
+    }
+    if (!error) {
+        lck_mtx_lock(&logram_mount_lock);
+        prepared = false;
+        ticket = (struct mount_ticket){0};
+        lck_mtx_unlock(&logram_mount_lock);
+    }
+    return error;
+}
+
+/* Permit one clean retry only when a failed post-overlay setup left no owned
+ * log-RAM mount published at either approved path. */
+int
+pudding_logram_reset_after_var_overlay_failure(void)
+{
+    vfs_context_t ctx = vfs_context_kernel();
+    for (unsigned i = 0; i < sizeof(specs)/sizeof(specs[0]); ++i) {
+        vnode_t vnode = NULLVP;
+        int error = vnode_lookup(specs[i].path, VNODE_LOOKUP_NOFOLLOW, &vnode, ctx);
+        if (error) return error;
+        bool owned = vnode_mount(vnode) &&
+            strcmp(vfs_statfs(vnode_mount(vnode))->f_fstypename, LOGRAM_FS) == 0;
+        vnode_put(vnode);
+        if (owned) return EBUSY;
+    }
+    lck_mtx_lock(&logram_mount_lock);
+    prepared = false;
+    ticket = (struct mount_ticket){0};
+    lck_mtx_unlock(&logram_mount_lock);
+    return 0;
 }

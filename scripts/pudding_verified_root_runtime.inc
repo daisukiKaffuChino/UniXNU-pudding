@@ -162,3 +162,11 @@ int pudding_verified_block_manifest_sha384(dev_t device, const char *actual_volu
     bcopy(pudding_vr[w].envelope_sha384, out, 48);
     return 1;
 }
+
+#if defined(XNU_PUDDING_UFS_OWNER_MANIFEST) && XNU_PUDDING_UFS_OWNER_MANIFEST
+int native_verified_block_manifest_sha384(dev_t device, const char *actual_volume_uuid, uint8_t out[48]);
+int native_verified_block_manifest_sha384(dev_t device, const char *actual_volume_uuid, uint8_t out[48])
+{
+    return pudding_verified_block_manifest_sha384(device, actual_volume_uuid, out);
+}
+#endif

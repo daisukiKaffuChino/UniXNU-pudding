@@ -68,6 +68,12 @@ completion levels for both maintainer and agent work.
 
 ## Local builds and boot diagnosis
 
+For Pudding / 21H461 bring-up, start with [the live bring-up record](docs/BRINGUP_STATUS.md).
+Update it and its linked progress JSON when a milestone, blocker, or next action
+changes, and before a handoff. Record checkout/source, candidate and hash,
+checks and evidence paths; distinguish host checks, packaged candidates, and
+tagged device observations. Do not carry boot authorization over to a new run.
+
 Copy `unixnu.example.toml` to `unixnu.local.toml` in the main checkout and fill
 in device inputs using the [configuration reference](https://unixnu.com/reference/configuration#local-build-inputs).
 Read [boot arguments](https://unixnu.com/xnu/boot-arguments#apply-arguments)

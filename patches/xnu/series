@@ -2,3 +2,5 @@
 0001-pudding-fbcon-console.patch
 0002-pudding-watchdog-compat.patch
 0003-pudding-watchdog-alias.patch
+0004-pudding-apple-keystore-state.patch
+0005-pudding-dt-interrupt-null-guards.patch

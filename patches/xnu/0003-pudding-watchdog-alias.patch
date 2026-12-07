@@ -1,7 +1,7 @@
 diff --git a/iokit/Kernel/IOService.cpp b/iokit/Kernel/IOService.cpp
 --- a/iokit/Kernel/IOService.cpp
 +++ b/iokit/Kernel/IOService.cpp
-@@ -6072,6 +6072,14 @@ IOService::copyExistingServices( OSDictionary * matching,
+@@ -6072,5 +6072,12 @@ IOService::copyExistingServices( OSDictionary * matching,
  		if ((str = OSDynamicCast(OSString, obj))) {
  			const OSSymbol * sym = OSSymbol::withString(str);
  			OSMetaClass::applyToInstancesOfClassName(sym, instanceMatch, &ctx);
