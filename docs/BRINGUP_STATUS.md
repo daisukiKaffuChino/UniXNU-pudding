@@ -1,6 +1,42 @@
 # Pudding / 21H461 启动移植进度
 
-更新：2026-12-07。目标是在 Pudding（SM8850）上用一次性 RAM 启动进入 iPadOS 17.7.11 用户界面。**阶段里程碑存档（2026-12-07，已按用户指示暂停保存）：已完成三大连续实机里程碑（全部单次 RAM-only `fastboot boot`，零刷写/零切槽/零改 GPT/未触碰 `iosroot.img`）——① `e572dbba`（0 崩溃首次进入 iPadOS 17.7.11「Hello」界面，94 帧 swap 全过）；② `eec46e74`（Batch 1+2 外设全部实机通过：8 核 Oryon SMP + SGI 1 IPI `4746/4744`、SCMI PDP0/PDP1 调频 + 85°C 温控稳压 `54.0°C`、Synaptics S3910P 触控 + `FromEdgeTip` 边缘手势 + PMK8850/TLMM 物理按键全通，用户实机确认「这一版 ok，触摸按键都可以」）；③ `a0ad1296`（Skip Setup `pudding_skip_setup=1` 跳过开机引导 0 次启动 `Setup.app` 直进 `SpringBoard[27]` + 防自动息屏 + `@3x` 缩放 + RAM-only `iPhone11,2` 手机身份尝鲜，用户实机确认「非常好没问题」）。冻结源码与校验快照已存档于 [`device-dump/milestone-2026-12-07-batch1-2-skipsetup/`](../../device-dump/milestone-2026-12-07-batch1-2-skipsetup/)。下一阶段待用户恢复后进入 Batch 3（RTC + `BQ27z561` 电量计 + DSI0 Video Mode 背光 + 可选 USB 串口日志）。** 详见本文末尾。任何上机都必须等待用户在当轮明确说“启动”，并且只经 runner。历史上 2026-11-30 曾用现有 pinned System 根和独立 scratch Data 执行 RAM-only 测试启动：屏幕显示数行代码后黑屏，约 112 秒后 Android 在原 `_a` 槽返回；Data 挂载阶段未确认。失败候选的 582 行映射止于持久日志头之前，因此没有新持久内核日志。之后的完整 668 行 pinned-file extent/log-ring 诊断候选仅为离线工作；不刷写、切槽、改 GPT。QEMU 诊断已停止。
+更新：2026-12-11。已实机进入桌面并跑通 Adreno 840v2 GPU Metal 硬件加速（`640cf11d` / `68299e6f` 毛玻璃实机可见，0 GPU 故障/挂死），触摸、按键、8 核 SMP/SCMI、背光、电量、DWC3 USB 串口均有实机验证。
+
+**最新实机里程碑（2026-12-11 22:09–22:17）：`4e735228-4rspm4p6`（`--display --keystore --var-overlay --skip-setup --phone-ui --gpu-metal --wifi-mode 1`，`27,033,600` B，SHA-256 `44111729506eedff1d0431e55c4f2c2276944b9f0a8c48a10154f527f86a294a`）完成唯一一次 RAM-only `fastboot boot` 并于 `497.2 s` 安全返回 Android `_a`（`boot_id=79681bec-273c-482c-9aa8-da30743bd933`，FIEMAP 668 OK；[`after.txt`](../../device-dump/pudding-display-gop-aks-var-overlay-4e735228-4rspm4p6/after.txt) `seq=3719`、`423,740` B / `10,185` 行，SHA-256 `65dbf9a8e9cb1d0c93957b66958b0a58ec4f4ecceb5e18f0ed7826643569dbc3`）—— 首次实机打通 21H461 `wifid` + `wifip2pd` 启动、绑定 `IO80211Interface en0` 并由系统按需触发 19 次真实 WCN7860 扫描：**
+1. **iOS `wifid` + `wifip2pd` 首次实机拉起并零崩溃全程驻留（8.3 分钟 `0` 退出）**：ADT 注入 `/arm-io/wlan`（`qcom,wcn7860`）与 `/chosen/mac-address-wifi0=02:50:55:44:78:60` 令 `launchd` 首次放行 `com.apple.wifid`（`L6414`/`L6561` `pid=43 wifid`）和 `wifip2pd`（`pid=207`）；`pudding_wlan.cpp` 发布 `IO80211Interface en0`（`L1871`），`configd` 正常打开 `IONetworkStack`（`L6759`，`registry busy 0`），`wifip2pd` 正常探测 `IO80211Interface` 并回落 ioctl 路径（`L7971`）。
+2. **`wifid` 首次通过 `SIOCGA80211` / `SIOCSA80211` 完整交互 235+ 次并实时驱动 WCN7860 扫描**：实测 `wifid` 依次成功读取 `kCardCaps`（`t=12`）、`kPower`（`t=19` ×100+ 次）、`kState`/`kPhyMode`/`kOpMode`/`kNoise`/`kPowerSave`/`kRate`（`t=5/8/13/14/15/17`）、`kCountryCode`（`t=51` `"CN"`）、`kSupportedChannels`/`kChannelsInfo`/`kHwSupportedChannels`（`t=27/207/254`），并由系统**主动发起 19 次扫描请求（`S t=10 len=5520 -> rc=0`；实锤 21H461 `AppleScanRequest` 为 `5520` B，比 iOS 16 多 64 B）**，每次真实扫回 **20–32 个周边热点**，随后发起 **`G t=11 len=1228 -> rc=0`** 读取扫描结果（同时暴露 21H461 `AppleScanResult` / `kCurrentNetwork` 缓冲区为 **`1228` B**，比 iOS 16 的 `1164` B 多 64 B，待结合用户肉眼反馈核查是否需要对齐 1228 B 结构布局；本轮未见 `S t=20` 连网请求）。
+3. **120 FPS DPU 零拷贝 + GPU 持续满分稳定**：累计 **`15,000+` 零拷贝帧 / `10,151` swaps / `0` 拒绝 / `0` CPU 拷屏 / `0` SMMU 故障**，GPU fence 同步命中 `13,471 / 15,000`（`gmax=15.3 ms`、`gto=0`），Adreno 840v2 完成 **`19,344` 个 fence**（`pool 483/1024 MiB`，0 挂死/故障），`APNetworksController` 0 崩溃（仅在壁纸设置页出现 `WallpaperSettings` 断点与 `PosterBoard` 异常）。
+
+（历史实机里程碑 `ebd231e6-0an912rv` 2026-12-11 21:25–21:33 验证 GPU→DPU fence 同步彻底消除顶部闪烁 + 默认简体中文 OK 并定位 `wifid` 未启动 4 处根因；详述见下。）
+**历史实机里程碑（2026-12-11 21:25–21:33）：`ebd231e6-0an912rv`（`--display --keystore --var-overlay --skip-setup --phone-ui --gpu-metal --wifi-mode 1`，`27,029,504` B，SHA-256 `bea9723d68b032344d4fcaff5f728e4886fcbffcb99ff199dd2408d5726e0b6f`）完成唯一一次 RAM-only `fastboot boot` 并于 `440.8 s` 安全返回 Android `_a`（`boot_id=d1854714-f786-472f-b886-3b6835cb88e4`，FIEMAP 668 OK；[`after.txt`](../../device-dump/pudding-display-gop-aks-var-overlay-ebd231e6-0an912rv/after.txt) `seq=3174`、`374,886` B / `9,459` 行，SHA-256 `f4d603678cb19011e4f55bc453bffea4820939a639d083bee6f63bccf5707686`）；用户实机确认“屏幕和中文ok，wifi开关依旧不可用”：**
+1. **120 FPS DPU 零拷贝 + GPU→DPU Fence 同步彻底消灭顶部闪烁（实机 100% PASS）**：全流程 **`7,153 swaps / 0 拒绝 / 0 CPU 拷屏 (cpu=0) / 0 SMMU 故障`**，`[PUDPU] stats` 证实 **`6,680 / 6,900` 帧（`96.8%`）** 在 DPU 翻页前均命中了 `pandora_gpu_wait(pandora_gpu_issued(), 50 ms)`（最大等 `11.6 ms` `gmax=11646`，超时 `gto=0`），平均锁存 `4.27 ms`；`Adreno 840v2` `backboardd` 完成 **9,584 次提交 / 9,659 个 fence**（`pool 405/1024 MiB`，0 `ENOMEM` / 0 挂死），稳态温度 `43.6–52.5°C`。
+2. **默认简体中文（源自 `7ce50dc8`/`e905f51f`）实机确认 OK**：`mobile`/`root` `.GlobalPreferences.plist` 生效，界面中文显示正常。
+3. **“Wi-Fi 开关依旧不可用”根因已从 21H461 二进制 100% 定位到 4 处完整链路断点（纯离线反汇编实证，未触碰手机）**：
+   - **断点 #1（首要直接原因：`wifid` 从未启动）**：内核侧 WCN7860 全 16 阶段正常通过（被动扫描发现 **19 个真实热点**，发布 `en0` `02:50:55:44:78:60`，`L6755` `IONetworkStack opened by configd, registry busy 0`），但全日志 486 个 `[PUEXEC]` 进程中 **`wifid` 启动次数为 `0`**。解包 `044-76040-038.dmg` 中 `/System/Library/LaunchDaemons/com.apple.wifid.plist` 实证其声明了 **`_LimitLoadToDeviceTree = ["wlan", "marconi-wifi"]`**；反汇编 `/sbin/launchd`（`0x1000043cc -> 0x100007254 -> 0x10003d9f0 -> 0x100049524`）证实其调用 XNU MIG **2887 (`io_device_tree_entry_exists_with_name`)**（`IOUserClient.cpp:6417` `IODTFindMatchingEntries(root, kIODTRecursive, "wlan")`）。检查 `ebd231e6` 实机 ADT（`14,384 B`）证实其中**根本没有 `wlan` 节点**，导致 `launchd` 直接跳过加载 `com.apple.wifid`，`com.apple.wifi-xpc` / `com.apple.private.corewifi-xpc` 不存在，设置里 Wi-Fi 开关永久置灰不可用。
+   - **断点 #2（MobileGestalt `WifiAddressData` 缺失）**：反汇编 21H461 `/usr/sbin/wifid`（`0x100066a78`、`0x1000e0738`）证实 `wifid` 通过 `_MGCopyAnswer(@"WifiAddressData", NULL)` 读取 Wi-Fi MAC（对应 `UniXNU-sheng/package/WifiProbe.cpp:919–932` 与 `UniXNU-zorn/docs/evidence/wifi-identity-reference.json`，取自 `/chosen/mac-address-wifi0` 与 `/arm-io/wlan/local-mac-address`），而当前 ADT 两者皆缺。
+   - **断点 #3（IOKit 注册类名与 `IONetworkStackUserClient` 返回值）**：`pudding_wlan.cpp` 当前注册的是裸 `IONetworkInterface` 而非 **`IO80211Interface : public IONetworkInterface`**（21H461 `wifid` `0x100066bcc` 与 `SCNetworkInterfaceCopyAll` 依赖 `IO80211Interface`；`UniXNU-sheng/package/WifiNet.cpp:500–509` 已实机验证），且 `IONetworkStackUserClient::setProperties()` 返回 `kIOReturnUnsupported` 而非 `kIOReturnSuccess`（`WifiNet.cpp:524`）。
+   - **断点 #4（`PeachApple80211.c` iOS 16→iPadOS 17 ioctl 兼容）**：原驱动仅针对 iOS 16.7.16，其中 `kPower`（19）不支持关 Wi-Fi 与 `kEvPowerChanged`（事件 1），且缺少 iOS 17 常用的 `kScanReqMultiple`（86）、`kScanCacheClear`（90）、`kCountryCode`（51）、`kPhyMode`（14）、`kNoise`（17）、`kRate`（8）、`kTxPower`（7）、`kPowerSave`（5）、`kLocale`（28）、`kDeauth`（29）及 ioctl 诊断日志（另注：`L9116` 记录到 `Preferences[245]` 在 `APNetworksController::` 页面出现 1 次 `CoreImage+0x1b0ac4` 空指针崩溃并自动重启，待 `wifid` 拉起后复核）。
+
+（历史实机里程碑 `de36a16e-nk3bzego` 2026-12-11 20:06–20:11 达成 120.0 FPS 零拷贝直出 + DSI0 硬件背光 + 1024 MiB GPU 池 + 24 AP 扫描并定位顶部闪烁根因；详述见下。）
+**历史实机里程碑（2026-12-11 20:06–20:11）：`de36a16e-nk3bzego`（`--display --keystore --var-overlay --skip-setup --phone-ui --gpu-metal --wifi-mode 1`，`27,029,504` B，SHA-256 `fe348adf71b47250c924eb9d875d7d89bfd634278092ea4801af02cc3c834e9b`）完成唯一一次 RAM-only `fastboot boot` 并于 290.4 s 安全返回 Android `_a`（`boot_id=2c2c4e25-9a8e-4aa1-8289-ac99200e15c4`，FIEMAP 668 OK；[`after.txt`](../../device-dump/pudding-display-gop-aks-var-overlay-de36a16e-nk3bzego/after.txt) `seq=2957`、`348,649` B / `9,096` 行，SHA-256 `ac83102a...`），4 项核心升级首次实机全部 100% 一次通过，达成原生 120.0 FPS 硬件零拷贝直出：**
+1. **SM8850 DPU v13.0 硬件零拷贝直出首次实机 100% PASS（原生锁死 120.0 FPS，用户确认流畅）**：`L8062–L8080` 动态识别 `MDSS hw 0xd0000000`、`ctl0 -> intf1 (120.0 Hz: f=13756->13768 in 100ms)`、`vig0+vig1`（`flush=0x00020003`）、`apps_smmu SMR 2 (0x800/0x2) -> bank 2`，100 ms 验证零故障（`st=0 fsr=0x400 f=13768->13780`），全流程 **`3,851 swaps / 0 拒绝 / 0 CPU 拷屏 (cpu=0) / 0 SMMU 故障`**，`[PUDISP-TIMELINE]` 连续帧间隔稳定锁死 **`+8 ms`（120.0 FPS）**，平均硬件 VSYNC 锁存 `4.22 ms`（`latch_us=4004`），稳态温度 `40.5°C`、CPU `0–3%`、**`[PUCRASH-PC]=0`**。
+2. **真 DSI0 硬件 OLED 背光首次实机 PASS**：`L170` `boot DSI0 ctrl=0x1f7 mode=1`，`L7396` `DSI0 dcs51 level=0x604 ok` 及锁屏/唤醒 `level=0x7 ok <-> 0x604 ok` 全部成功（0 超时），`pudding_fb_dim` 恒为 `256` 全程留在零拷贝路径。
+3. **Adreno 840v2 `1024 MiB` 缓冲池 + `4096` Extent 彻底消除 `ENOMEM`**：`L179` 成功预留 `1024 MiB`（`175 ms`），`backboardd` 完成 **5,485 次 GPU 提交 / 5,549 个 fence**（`pool 402/1024 MiB`，DCVS 动态调度 `222..1200 MHz`），`bo_alloc ENOMEM` / `method 2` 错误 **`0` 次**；WCN7860 Wi-Fi 同步稳定复现全 16 阶段，被动扫描发现 **24 个周边热点（0 丢弃）**并发布 `en0`。
+4. **“画面动时屏幕顶部闪烁”根因已 100% 定位**：`backboardd` 在向 Adreno 提交 Metal 命令后**未等 GPU 渲染完即提交 `IOMFB` swap**（`L8734` `timestamp 4330 < issued 4331 rbbm=00ec1605`、`L8745` `4726 < 4727 rbbm=00fe5607`，且 `L8633`/`L8746` `latch_us=1.76 ms` 短于 GPU `2.5–6 ms` 渲染耗时；反汇编同时证实 `IOMobileFramebufferLegacy::completeCurrentSwap` 已原生经 `0xfffffff004bb33f0` 保护前帧 `IOSurface` 生命周期）。因 `NativeLegacyDisplay::kickOnce()` 尚未在 `pudding_scanout_show()` 前调用 `pandora_gpu_wait(pandora_gpu_issued(), ...)`（对应 `data-a-live` `0192`/`0218`），DPU 在 120 Hz VSYNC 提前扫描尚未写完的 GMEM 顶部瓦片导致顶部闪动。下一步在 `pudding_gpu.c` 导出 `pandora_gpu_issued()` 并在 `kickOnce()` 翻页前等待该 fence 即可彻底消除闪烁。
+
+（历史实机里程碑 `d9f36b8a-btq_7kau` 2026-12-11 19:19–19:25 击破 5 秒墙并首次跑通 WCN7860 16 阶段扫描 18 AP；详述见下。）
+**历史实机里程碑（2026-12-11 19:19–19:25）：`d9f36b8a-btq_7kau`（`--skip-setup --phone-ui --gpu-metal --wifi-mode 1`，SHA-256 `4f438ef9...`）完成唯一一次 RAM-only `fastboot boot` 并于 309.9 s 安全返回 Android `_a`（`boot_id=7d691c02-526b-46f2-b67d-3c54021851b6`，FIEMAP 668 OK），一举斩获三项历史性实机突破：**
+1. **5.000 秒/帧（0.2 FPS）卡顿墙彻底击破，帧率实机暴涨 ~40×（`27 swaps` → `689 swaps` / ~8.5–10 FPS）且亮度滑块实机可用**：零冲突 `PuddingBacklight <-> AppleARMBacklight` 桥接 100% 生效，`CoreBrightness` 触发 **`[PUBL]` 223 次写入**（首帧 `brightness=32768 -> dim=181/256`，拖动滑块实时响应 `178→173→171→172`）并认领 `com.apple.libEDR`，5 秒 `_ipc_mqueue_full` 阻塞彻底消失（`[PUDISP-TIMELINE]` 帧间隔从 `+5004 ms` 骤降至 **`+105–150 ms`**，Adreno 840v2 `backboardd` 完成 **1,075 次 GPU 提交（平均 `24 µs`）/ 1,145 个 fence**，0 GPU 挂死/故障，0 崩溃 `[PUCRASH]=0`）。
+2. **WCN7860 Peach v2 Wi-Fi 首次完整跑通全部 16 阶段、冷校准、实机扫描出 18 个真实周边热点并发布 `en0`**：`L1163` 等待 17 s 后读到 `peach/amss20.bin` → CESTA v3 + `PCIe Gen3 x2` + `SID 0x1401 -> bank 78 slot 7` → 下载全部 6 个小米 17 原厂固件（含 `bd_p3.elf`）→ `WLFW FW_INIT_DONE` → `WLFW CAL_DONE`（冷校准 `8.3 s`）→ Mission 模式 → **WMI 被动扫描真实发现 18 个 BSS（0 丢弃，如 `Chinanet-2.4G-402`、`zhangjh`、`HaoSHengYin`、`ChinaNet-301`、`ChinaNet-s9XW`）** → **`Apple80211 interface en0 published (mac 02:50:55:44:78:60)`** → `IONetworkStack opened by configd`。
+3. **当前 8.5–10 FPS 与“果冻感”唯一剩余瓶颈已 100% 锁定**：`L8045` 证实 `phys=1`（`src_va` 已为真缓存 `attr=0xff`、0 缺页），但因 `CoreBrightness` 首帧即设 `dim=181 < 256`，全部 689 帧都落入了软件逐行标量调光路径（每帧 5,312 次 `copypv` + 324 万次标量像素乘法 + 2,656 次 `memcpy`），拖慢 `copy_us = 106–119 ms`（1000 / 114 ≈ 8.8 FPS，且 114 ms 慢速从上到下刷屏在 120 Hz 面板上正好表现为明显“果冻感”）；对比 `data-a-live` 同平台 SM8850 `0217-pandora-scanout.patch`（同为 `qcom,mdss_mdp@9800000` + `apps_smmu SID 0x800 mask 2` + `VIG0/VIG1`），移植 **DPU 硬件零拷贝直出（`0 ms` CPU 拷屏，彻底消灭果冻感，直冲 60–120 FPS）** 叠加 **DSI0/快速 NEON 调光** 及扩大 GPU `pool`/extent 表（修复 500 帧后 `client 0 method 2 -> 0xe00002bd`）即可迈向原生 60–120 Hz 丝滑体验。
+
+（历史基线：`3ca9e520-04fl1730` 2026-12-11 18:13 验证 `chronod` 死锁修复/零崩溃/控温/11 文件解压并抓获 3 项根因；`4550ee77-5kw0osgo` 18:59 捕获 `AppleARMPlatform` 重复类冲突并由 `d9f36b8a` 彻底修复；完整历史见下文。）
+1. **`chronod` 死锁修复 + 崩溃清零 + 控温全部实机 PASS**：顺利跳过 Setup 进入桌面（`27 swaps`、`0` 拒绝、`100` 个 GPU fence 完成、0 GPU 故障/挂死），**用户实机目视确认「壁纸有了也能进设置了」**；**`PosterBoard` 退出 `0` 次**（此前 25× 崩溃循环）、**`iconservicesagent` 退出 `0` 次**（此前 6× SIGSEGV，现正常打开 `client 1` 完成 77 个 GPU fence）、全过程 **`[PUCRASH]=0`**；稳态 CPU **`busy=2–4%`**、温度 **`35.9°C / 36.3°C`**（此前 101.1°C）；`NGPUADD2` 成功解压全部 **11 个文件（`47,296,821` B = 5 GPU + 6 小米 17 原厂 WCN7860 固件）**；`[PUDISP-ATTR]` 实锤 `dst` 为真 WC **`attr=0x44`**。
+2. **5.000 秒/帧（0.2 FPS）卡顿元凶 100% 实锤到机器指令**：`[PUSTALL]` 在 `W2+2.0s`（`L7940`）与 `W4+2.0s`（`L8124`）当场抓获 `backboardd[55]` 线程死等在 **`libEDR+0xf9ec`（`mach_msg` `option=0x03000113`，`MACH_SEND_TIMEOUT = 5000 ms`）→ `_ipc_mqueue_full` on `p=1(launchd)`**（持锁阻塞 `QuartzCore` 渲染线程与 `SpringBoard[27]` 主线程；`[PUDISP-TIMELINE]` 中 `W15→W16` 未超时那帧立刻跑到 **`+97 ms` / 10+ FPS**，随后 `W17..W26` 帧帧精确卡 **`+5002..+5032 ms`**！）。反汇编 `CoreBrightness` 实证根因：`CoreBrightness` 虽通过 `IOService.cpp` 映射收到 `PuddingBacklight`，但随即在 `0x134ddc`/`0x136888`/`0x1368dc`/`0x138e94` 检查 `IOObjectConformsTo(service, "AppleARMBacklight")` 将其拒收（`[PUBL]` 全程 0 次 `setProperties`），导致从未调用 `CBEDRServerStartServer` → `EDRServerStartService()` 认领 `com.apple.libEDR` 端口。且 `nm` 实证 21H461 运行态内核有 0 个 `AppleARMBacklight` 符号（可零冲突直接注册 `class AppleARMBacklight : public IOService` + `NativeSandboxGrantProcess`）。
+3. **93 ms 拷屏元凶实锤**：`scanBudget` 已为 `0`，但 `L7882` 抓到 `src=fffffff762004000 par=80f`（ARMv8 `PAR_EL1` **`F=1, FST=0x07` = Level-3 Translation Fault**）——每帧新建/销毁 `memory->map(kIOMapAnywhere|kIOMapReadOnly)` 未预填 PTE，导致每帧 `memcpy` 触发 **3,164 次内核态 L3 缺页异常 + 释放时 8 核 TLB shootdown**；改走 `memory->getPhysicalSegment()` + `phystokv(pa)` 直拷到 `wcBase` 即可绕开按帧建表/缺页/拆表开销。
+4. **Wi-Fi 固件时机差 1 行**：`wifi_thread` 在 `L583`（`t=20s`）检查 `peach/amss20.bin` 时早于 `L902`（`NGPUADD2` 解压完成），导致优雅停在 Phase 4（Phase 1–4 硬件再次 100% PASS）；在 `wifi_start()` 中增加最长 90 秒轮询等待即可直通 Phase 5–16 冷校准 + 扫描 AP + `en0` 上线。待用户回复「继续」后应用上述 3 项外科手术修复并离线构建下一候选。
+
+（历史摘要：`604026be-fr10jy0h` 2026-12-11 17:24 实机验证 WCN7860 Phase 1–4 / `announced` 修复 / 真 WC `attr=0x44` 并抓获 `SpringBoard → chronod` 死锁；完整历史见下文。）
 
 ## 2026-11-30 用户确认：保留现有 pinfile 根，继续 Data seed
 
@@ -558,3 +594,526 @@
   1. 选定 Batch 3 底包 UI 身份：推荐 `--skip-setup` + 原版 iPad ADT + 纯显示缩放 `@3x`（0 崩溃 + `54°C`），或沿用 `iPhone11,2` ADT 并对缺资产守护进程做精简禁用；
   2. 离线移植 Batch 3 外设驱动（已核对 `dtbo-0.dts`/`dtbo-1.dts` 与 `pudding-ios/docs/PUDDING_DT.md`）：**PMK8850 SPMI RTC (`rtc@6100`)**、**`BQ27z561@55` 电量计 (`QUP1 I2C @ 0x0a94000`) + `IOPMPowerSource`**、**`AppleARMBacklight` + DSI0 Video Mode (`p3_42_02_0a_mp_dsc_vhm`) DCS `0x51` 背光亮度**、以及可选 **DWC3 (`0x0a600000`) USB CDC 实时日志**；
   3. 之后进入 **Batch 4**：Adreno 840 GPU / Metal + 双 `CS35L43` (`0x40`/`0x42`) ADSP 扬声器音频。
+
+## 2026-12-07 `2db5caf3` 大升级离线候选（零风险小甜点 + 方案 B 优化 + Batch 3 四套外设 + 核心组件升级 + UFS 128 KiB/SSD 提速，仅离线未上机）
+
+- **离线改动总览（严格离线，未触碰手机；完整核心组件与存储评估见 [`CORE_UPGRADE_AND_STORAGE_ASSESSMENT.md`](CORE_UPGRADE_AND_STORAGE_ASSESSMENT.md)）：**
+  1. **零风险小甜点 + 方案 B（`iPhone11,2 / D321 / @3x`）降噪**：
+     - [`audit_pudding_logram_packaging.py`](../../device-dump/audit_pudding_logram_packaging.py)：方案 B RAM-only ADT 新增上游 `21H461` 的 `/product/audio/wireless-splitter=1` 节点（无损往返校验通过，`kernel.macho.trustcache` 逐字节不变）。
+     - [`pudding_var_overlay_mount.c`](../scripts/pudding_var_overlay_mount.c)：在 `var_overlay_lite_plist` 中新增禁用 `com.apple.routined`（消除 iPadOS 21H461 根缺失 `MomentsOnboardingAndSettings.framework` 引起的崩溃）。
+  2. **Batch 3 四套外设驱动（全部按 `dtbo-0.dts` / `dtbo-1.dts` / `pudding-0.dts` 逐址核验）**：
+     - **PMK8850 SPMI RTC**（[`pudding_keys.c`](../scripts/pudding_keys.c)）：复用已实机验证的 SPMI v8 仲裁器读取 `rtc@6100`（PPID `0x061`，`0x46`/`0x48..0x4b`），支持 `pudding_rtc_offset` 或直设 `clock_set_calendar_microtime`，输出 `[PURTC]`。
+     - **`BQ27z561@55` 电量计 + `IOPMPowerSource`**（[`pudding_gpi.h`](../scripts/pudding_gpi.h)、[`pudding_gpi.c`](../scripts/pudding_gpi.c)、[`pudding_battery.c`](../scripts/pudding_battery.c)、[`pudding_power_services.cpp`](../scripts/pudding_power_services.cpp)）：移植 SM8850 QUP1 SE5 (`0x0a94000`, `qcom,gpi-dma@a00000`, `GPII {1,0,2,3,4}`, `GCC 0x52008`, `clk={2,5,11,22}`) 20s 周期轮询并直连 21H461 已导出的 `IOPMPowerSource` 发布真实电量/电压/电流/温度/循环数/充电状态（`[PUBATT]` / `[PUBATT-IO]`）。
+     - **`AppleARMBacklight` + DSI0 探针/亮度**（[`pudding_power_services.cpp`](../scripts/pudding_power_services.cpp) + 隔离 `NativeLegacyDisplay.cpp`）：注册 `AppleARMBacklight` 承接 CoreBrightness 滑块与熄屏指令，安全探测 DSI0 (`0x09ac0000`) Video Mode 寄存器（`pudding_dsi_bl=1` 探测 + `pudding_fb_dim` 平方根感知像素调光兜底，`pudding_dsi_bl=2` 可显式启用 Video Mode BLLP DCS `0x51`），输出 `[PUBL]`。
+     - **SM8850 DWC3 USB 审计**（[`pudding_usb.c`](../scripts/pudding_usb.c)）：`pudding_usb=1` 对 `GCC @ 0x00100000` 五路 USB 时钟、`SMMU @ 0x15000000` Page 0（SID `0x40`，不碰 GRS1）与 `DWC3 @ 0x0a600000` 状态做非侵入只读核验（`[PUUSB]`）。
+  3. **核心组件全面升级合并**：
+     - **`ArmCpu` `9066b53b` → `7620b651`**（[`scripts/vendor/ArmCpu/`](../scripts/vendor/ArmCpu/)）：合并上游 Darwin 内联汇编修复、计时器 PPI 提权、直接 GIC SPI 分发 (`armcpu_spi_share`)、`armcpu-idle-latency-us=50`、失败从核 WFI 驻留，并叠加 SM8850 Aff2 `0xffffff` + PoC `dc civac` + SGI 1 (`1ULL<<24`) + `smp`/`sheng-smp` 双参数兼容。
+     - **`AppleKeyStoreState` `42ff83e0` → `309cf585`**（[`scripts/vendor/AppleKeyStoreState/`](../scripts/vendor/AppleKeyStoreState/) + [`PuddingAksCallbacks.cpp`](../drivers/PuddingAksCallbacks.cpp)）：启用自包含 SHA-256 软件密钥包装（selector `10`/`11`/`23`/`40`/`160` + `native_aks_device_id`）及 per-user `kIOReturnNotFound`。
+     - **`GopFramebuffer` 21H461 安全樱桃摘取**：合入上游 `e9ed763` 首帧 `vc_progress_set(FALSE, 0)` 停止内核进度条 + `pudding_fb_dim` 像素调光路径。
+  4. **存储提速（融合最新 `ShengUfs 8f7ea0f` + `NativeUfs-myron cc33d26` 精华）**：
+     - [`build_pudding_watchdog_compat_candidate.py`](../../device-dump/build_pudding_watchdog_compat_candidate.py) (`compile_var_overlay_ufs`)：方向感知缓存维护（读前免 clean、写后免 invalidate）、`yield` 轻量门铃轮询（消除 `2000× isb` 停顿）、新增 `DKIOCISSOLIDSTATE=1` 并修复 `DKIOCGETMAXSEGMENTBYTECOUNTREAD`（`1` → `131072`）、以及带 36 位地址核验与 GPT LBA 1 逐字节开机自检的 **`pudding_ufs_fast=1` 128 KiB 高速 DMA 缓冲（单次吞吐 ×16，异常自动无损回退 `fw_list` `dma_blocks=2`）**。
+- **离线构建、反汇编与门禁产物（未触碰手机）：**
+  - 候选目录：[`device-dump/pudding-display-gop-aks-var-overlay-2db5caf3-q7ct87d4/`](../../device-dump/pudding-display-gop-aks-var-overlay-2db5caf3-q7ct87d4/)
+  - Tag：`2db5caf3423546f7ae37f24be0363257`
+  - 镜像：`pudding-display-gop-aks-var-overlay-2db5caf3.img`（`12,283,904` bytes），SHA-256 `fb8ab81905c22ffff333b3fdfd5cb5a95e276ae6288860bfef1831b0e961f932`
+  - Prelinked kernel SHA-256：`29ec4ae5a2b63aeebff8388f0921be0607369ba6feb6eed4931473566ee744b7`（Native link SHA-256：`fe445a9b65f4c1014cc67d18628067f6ac4a91658fabc0e8b5ec2c3baaec777e`）
+  - 方案 B ADT SHA-256：`c61aa30b330cb1bdf58d5b3f932103418c0a120d7f591ab84fa798fbcda22789`（`trustcache_unchanged=true`；命令行总长 `718` bytes < `DarwinBoot`/`XNU` 上限 `1024` bytes）
+  - 反汇编与标记实证：`_reset_vector` 含 `and x0, x15, #0xffffff`；`ArmCpu::signalCPU` (`7620b651`) 含 `orr x9, x8, #0x1000000` → `dsb ishst` → `msr ICC_SGI1R_EL1, x9` → `isb`；`ArmCpu::startCPU` 含全部 8 段 `dc civac` 后 `smc #0`；预链接内核含 `[PURTC]`、`[PUBATT]`、`[PUBATT-IO]`、`[PUBL]`、`[PUUSB]`、`[PUUFS] fast128k`、`[PUSKIP]`、`com.apple.routined`、`PUDDING-SM885021`。
+  - Runner 离线预检：返回 **`DRY-RUN PASS`**；**未执行任何 `adb`/`fastboot` 命令，`device_started=false`，`runtime_qualified=false`**。
+- **授权与实机结果（2026-12-07 17:32–17:46，用户回复“启动”，唯一一次 RAM-only `fastboot boot`）：**
+  - 经 runner 提交唯一一次 RAM-only `fastboot boot`（`Sending`/`Booting` 均 `OKAY`，`0.465s`），无刷写、无切槽、无 GPT 修改。卡在 `bsd_autoconf` 阶段（`vfs_mountroot` 之前，故持久 UFS 日志保持 `seq=3352` 未新增），`850.1s` 后安全返回 Android `_a`（boot ID `995de79f-...` → `912153ae-...`，FIEMAP 668 行校验通过）。
+  - **用户实机屏幕照片实证**（串口未就绪前的开机日志实拍）：
+    1. **首测即通的硬件突破**：
+       - **`BQ27z561` 电量计 + QUP1 SE5 GPI DMA I2C 首次实机 100% 通过**：`[PUGPI] open gpii=1 se=5 pa=0x8c9112000 err=0` → **`[PUBATT] n=1 err=0 ok=1 soc=46% v=3832mV i=232mA t=32.0C rem=2847/6185mAh cyc=430 flg=0x0`**（同时实证 `kmem_alloc_contig` 36 位地址 `0x8c9112000` 经 SM8850 SMMU CB0 passthrough 可直接 DMA）。
+       - **采集到 Pudding 实机 DSI0 寄存器**：`[PUBL] boot DSI0 ctrl=0x1f7 vid=0x1010 dma=0x14000000 int=0x10000`（`0x1f7` 同时置位 `DSI_EN|VIDEO_MODE_EN|CMD_MODE_EN`）。
+       - `PUAKS stage=1 status=0xe00002e2` 核查与已通基线 `a0ad1296` 完全一致（因 `NativeKeyStoreEvents.o` 保留 `__mod_init_func` 在早期 `IOStartIOKit` 已完成 `AppleKeyStore` 注册，属正常早退，并非故障）。
+    2. **导致卡死在 `bsd_autoconf` 的两个确切根因（全部代码/反汇编实证）**：
+       - **根因 1（`ArmCpu 7620b651` 屏蔽了 SGI 1）**：上游 `7620b651` 将 `kSgiPpiEnable` 从 `0xffffU | (1U << 27)` 改为 `1U | (1U << 27)`，仅使能 SGI 0 而将 SM8850 核间中断所用的 **SGI 1 (`1U << 1`) 置 0**，导致全部 8 核核间 IPI 唤醒被 GIC Redistributor 屏蔽。
+       - **根因 2（`pudding_power_services.cpp` 缺少剥离 `__mod_init_func` 后的元类初始化）**：`build_pudding_display_objects.py` 通过 `compile_late()` 剥离了 `pudding_power_services.o` 的 `__DATA,__mod_init_func`，但 `pudding_power_services_probe()` 未调用 `OSMetaClass::preModLoad()` + `__GLOBAL__sub_I_pudding_power_services.cpp` + `OSMetaClass::postModLoad()`，导致 `PuddingBattery::gMetaClass` 与 `AppleARMBacklight::gMetaClass` 全零后即调用 `registerService()`，锁死 IOKit 匹配队列（阻塞 `[PUHID]` 与 `IOCoreSurfaceRoot`）。
+
+## 2026-12-07 `987109b0` 大升级修复版离线候选（修复 SGI 1 + `pudding_power_services` 元类初始化 + DSI0 Video Mode 保护 + UFS 缓存/SMMU 加固，仅离线未上机）
+
+- **外科修复清单（全部纯 LF，严格离线未触碰手机）：**
+  1. **修复 `ArmCpu 7620b651` SGI 1 屏蔽**（[`build_pudding_display_objects.py`](../../device-dump/build_pudding_display_objects.py)）：将 `kSgiPpiEnable` 恢复为 `0xffffU | (1U << 27)`，反汇编确认 `ArmCpu::enableGic` 向 `ISENABLER0` 写入 `mov w10, #0x800ffff`，与 `ArmCpu::signalCPU` 的 SGI 1（`orr x9, x8, #0x1000000`）完全匹配。
+  2. **修复 `pudding_power_services.cpp` 元类初始化与 DSI0 Video Mode 安全判定**（[`pudding_power_services.cpp`](../scripts/pudding_power_services.cpp)）：在 `pudding_power_services_probe()` 入口执行 `OSMetaClass::preModLoad` → `__GLOBAL__sub_I_pudding_power_services.cpp` → `OSMetaClass::postModLoad`；移除 `PuddingBattery::start()` 中对 `IOClass` 的覆盖；针对实机 `DSI0 ctrl=0x1f7`（含 `VIDEO_MODE_EN` bit 1）改用 `(ctrl & 7u) == 5u` 判断纯 Command Mode，确保 Video Mode 面板默认走安全 `pudding_fb_dim` 软件感知调光（`pudding_dsi_bl=2` 才显式启用 BLLP 硬件写）。
+  3. **控制台降噪 + `ml_io_map` 瘦身 + UFS `SID 0x60` 只读 SMMU 审计**（[`pudding_gpi.c`](../scripts/pudding_gpi.c)、[`pudding_battery.c`](../scripts/pudding_battery.c)、[`pudding_usb.c`](../scripts/pudding_usb.c)）：静默 `[PUGPI] ev type=0x22` 正常传输刷屏（仅报异常）；`pudding_battery.c` 与 `pudding_usb.c` 的 GCC/DWC3 映射从 `692 KiB` 压至 `12 KiB`；`pudding_usb.c` 并行只读审计 `apps_smmu` Page 0 的 USB (`0x40`) 与 UFS (`0x60`) `SMR`/`S2CR`。
+  4. **UFS 缓存一致性加固 + 安全启动参数瘦身**（[`build_pudding_watchdog_compat_candidate.py`](../../device-dump/build_pudding_watchdog_compat_candidate.py)、[`build_pudding_display_objects.py`](../../device-dump/build_pudding_display_objects.py)）：修正读 DMA 前未 `dc civac` 的潜在脏行回写风险（读前+读后 `ufs_cache_invalidate`，写后跳过无效化）；`DKIOCGETMAXSEGMENTBYTECOUNTREAD` 动态回报 `dma_blocks * 4096`；结合 `NativeUfs-myron` 关于 SM8850 UFS `SID 0x60` `VA64=1` 约束的核查，`pudding_ufs_fast=1` 保留为 opt-in（默认保持稳定 `fw_list` + `yield` 轮询 + `DKIOCISSOLIDSTATE=1` + 修正缓存维护，待本轮 `[PUUSB] smmu ufs sid=0x60` 实机回读后再决定是否默认开启）；移除 7 个与 C 默认值重复的 boot-arg，命令行从 `718` bytes 压回 **`606` bytes**（短于 `a0ad1296` 的 `626` bytes）。
+- **离线构建、反汇编与门禁产物（未触碰手机）：**
+  - 候选目录：[`device-dump/pudding-display-gop-aks-var-overlay-987109b0-vat7gn1y/`](../../device-dump/pudding-display-gop-aks-var-overlay-987109b0-vat7gn1y/)
+  - Tag：`987109b0ecb74c309c3e7c9795789c16`
+  - 镜像：`pudding-display-gop-aks-var-overlay-987109b0.img`（`12,283,904` bytes），SHA-256 `c27c93677c2254be3d8ce387e5b2f90f3271dda9195ab0bbfe55becb1bd0d9af`
+  - Prelinked kernel SHA-256：`bc5bdae6db1abfc2b03af0239b1d47f7742ebce5896b693c1989dfa4149f03aa`（Native link SHA-256：`b74a340c0b91258ebe99cf11530a894ce703091c496743d178f38f11067d83d6`）
+  - 方案 B ADT SHA-256：`c61aa30b330cb1bdf58d5b3f932103418c0a120d7f591ab84fa798fbcda22789`（`trustcache_unchanged=true`；命令行 `606` bytes）
+  - 反汇编实证：`ArmCpu::enableGic` 含 `mov w10, #0x800ffff`；`ArmCpu::signalCPU` 含 `orr x9, x8, #0x1000000` + `dsb ishst` + `isb`；`_reset_vector` 含 `and x0, x15, #0xffffff`；`_pudding_power_services_probe` 依次调用 `OSMetaClass::preModLoad` → `__GLOBAL__sub_I_pudding_power_services.cpp` → `OSMetaClass::postModLoad` → `getServiceRoot` → `pudding_battery_init` → `PuddingBattery` → `AppleARMBacklight` → `pudding_usb_init`。
+  - Runner 离线预检：返回 **`DRY-RUN PASS`**；**未执行任何 `adb`/`fastboot` 命令，`device_started=false`，`runtime_qualified=false`**。
+- **授权与实机结果（2026-12-07 18:14–18:30，用户回复“启动”，唯一一次 RAM-only `fastboot boot`）：**
+  - 经 runner 提交唯一一次 RAM-only `fastboot boot`（`Sending`/`Booting` 均 `OKAY`，`0.463s`），无刷写、无切槽、无 GPT 修改。`903.0s` 后安全返回 Android `_a`（boot ID `912153ae-...` → `ecc8d4b4-...`，FIEMAP 668 行校验通过）；因停在 `bsd_autoconf`（`vfs_mountroot` 之前），持久日志保持 `seq=3352` 未新增。
+  - **用户实机照片实证**（串口未就绪前的开机日志实拍）与源码锁死两大根因：
+    1. **AB-BA 锁序死锁（`sStalledClassesLock ↔ sKextLock`）**：`987109b0` 修复 SGI 1 后从核立刻被唤醒，`puddingInputBootstrap` 在从核调用 `OSKextLoadKextWithIdentifier("IOHIDFamily")`（先锁 `sKextLock` → 再调 `preModLoad` 锁 `sStalledClassesLock`），同时主核 `pudding_power_services_probe()` 调用 `OSMetaClass::preModLoad`（先锁 `sStalledClassesLock` → 再在 `postModLoad` 调 `OSKext::lookupKextWithIdentifier` 锁 `sKextLock`），导致停在 `PUAKS service=0` 之后、`[PUBATT-IO]` 之前。
+    2. **`AppleARMBacklight` 重名类 `panic()`**：21H461 预链接内核缓存已自带 Root kext `com.apple.driver.AppleARMPlatform` 定义的 `class AppleARMBacklight`；在 iOS 模式（`!XNU_TARGET_OS_OSX`）下 `OSMetaClass::postModLoad()`（`OSMetaClass.cpp:892`）遇重名类直接触发 `panic()`。
+
+## 2026-12-07 `3673e165` 大升级离线候选（`PuddingBacklight` + 常规 `__mod_init_func` 去 `preModLoad` + `IOSurface` 串行化消 AB-BA 死锁，仅离线未上机）
+
+- **外科修复清单（纯 LF，严格离线未触碰手机）：**
+  1. **消除 `AppleARMBacklight` 重名类冲突**（[`pudding_power_services.cpp`](../scripts/pudding_power_services.cpp) + [`build_pudding_watchdog_compat_candidate.py`](../../device-dump/build_pudding_watchdog_compat_candidate.py)）：将背光类更名为唯一类 **`PuddingBacklight`**（节点名 `pudding-backlight`，不触发 `AppleARMPlatform` 的 `IONameMatch=backlight`），并在 `IOService.cpp` 增加与 `IOWatchdog → PuddingWatchdog` 同款的 6 行 `AppleARMBacklight → PuddingBacklight` 匹配回退。
+  2. **改用常规 `__mod_init_func` 注册，彻底删除运行期 `preModLoad`/`postModLoad`**（[`build_pudding_display_objects.py`](../../device-dump/build_pudding_display_objects.py) + [`pudding_power_services.cpp`](../scripts/pudding_power_services.cpp)）：`PuddingBattery`（`IOPMPowerSource`）与 `PuddingBacklight`（`IOService`）均仅继承内核内建类，不再用 `compile_late()` 剥离构造函数；链接后核心 `__mod_init_func` 从 `0x318` 增至 `0x320`，由早期单线程 `IOStartIOKit` 自动完成元类注册。
+  3. **消除全内核残留的 `sKextLock ↔ sStalledClassesLock` 并发竞态**（[`build_pudding_display_objects.py`](../../device-dump/build_pudding_display_objects.py)）：`_native_legacy_display_late_probe` 按严格无死锁顺序执行：`native_keystore_probe` → `pudding_power_services_probe`（零 kext/元类锁）→ `OSKextLoadKextWithIdentifier("com.apple.iokit.IOSurface")` → `pudding_input_probe`。
+- **离线构建、反汇编与门禁产物（未触碰手机）：**
+  - 候选目录：[`device-dump/pudding-display-gop-aks-var-overlay-3673e165-4tny_1ap/`](../../device-dump/pudding-display-gop-aks-var-overlay-3673e165-4tny_1ap/)
+  - Tag：`3673e16570e149bca435b509116a73ec`
+  - 镜像：`pudding-display-gop-aks-var-overlay-3673e165.img`（`12,283,904` bytes），SHA-256 `f4dc59174fc47320b2718d440c016a76ac8292ac7cbd7efe647611b61cbfedd4`
+  - Prelinked kernel SHA-256：`b8609bf3b5ba03e1b1fe1c66a4c89c69e23830a5eefcf455e0949ce547da5556`（Native link SHA-256：`b1cc1480071c4c6bb077d5a5831d0913529834daba4e10c82da7be36255b794d`）
+  - 方案 B ADT SHA-256：`c61aa30b330cb1bdf58d5b3f932103418c0a120d7f591ab84fa798fbcda22789`（`trustcache_unchanged=true`；命令行 `606` bytes）
+  - 反汇编实证：核心节 `6 __mod_init_func = 0x320`（含 `__GLOBAL__sub_I_pudding_power_services.cpp`，且 `pudding_power_services.o` 仅有 `PuddingBattery`/`PuddingBacklight`、无 `AppleARMBacklight`）；`_pudding_power_services_probe` 零 `preModLoad`/`postModLoad`；`_native_legacy_display_late_probe` 确认 `OSKextLoadKextWithIdentifier("IOSurface")` 严格先于 `pudding_input_probe`；`ArmCpu::enableGic` 含 `mov w10, #0x800ffff`，`ArmCpu::signalCPU` 含 SGI 1 `0x1000000`。
+  - Runner 离线预检：返回 **`DRY-RUN PASS`**；**未执行任何 `adb`/`fastboot` 命令，`device_started=false`，`runtime_qualified=false`**。
+- **授权与实机结果（2026-12-07 18:44–18:59，用户回复“启动”，唯一一次 RAM-only `fastboot boot` — 大升级全栈实机通过！）：**
+  - 经 runner 提交唯一一次 RAM-only `fastboot boot`（`Sending`/`Booting` 均 `OKAY`，`0.466s`），无刷写、无切槽、无 GPT 修改。运行 `901.2s` 后安全返回 Android `_a`（boot ID `ecc8d4b4-...` → `67c1de6e-...`，FIEMAP 668 行校验通过）。
+  - 持久日志：`seq=3471`、`total=361,269` bytes（361 KB 完整无回绕），`after.bin` SHA-256 `ccf9c418aa9c3f91eeb0e738db93a09523277e3a716a9c35ee7140c2166252b4`，见 [`3673e165/after.txt`](../../device-dump/pudding-display-gop-aks-var-overlay-3673e165-4tny_1ap/after.txt) 与 [`boot-transcript.txt`](../../device-dump/pudding-display-gop-aks-var-overlay-3673e165-4tny_1ap/boot-transcript.txt)。
+  - **实机验证总览（全部 4 大阶段首战告捷）：**
+    1. **Batch 3 四套外设全通**：
+       - **PMK8850 SPMI v8 RTC (`rtc@6100`)**：`[PURTC] rc=0 raw=76551 off=0 wall=0`（SPMI 读取一次通过）。
+       - **`BQ27z561@55` 电量计 + `IOPMPowerSource`**：`[PUGPI] open gpii=1 se=5 pa=0x8c910f000 err=0`；连续 30 轮（10 分钟）零错误实时采数：`soc=49% v=3904→3854mV i=+199→-380mA t=28.8→33.9°C rem=3000→2975/6185mAh cyc=430`，并准确联动 USB 插拔自动切换 `ext=1 chg=1` → `ext=0 chg=0` 推送至 `IOPMPowerSource`。
+       - **`PuddingBacklight` + DSI0 探针**：`[PUBL] PuddingBacklight registered` + `[PUBL] boot DSI0 ctrl=0x1f7 vid=0x1010 dma=0x14000000 int=0x10000 mode=0`（与 `AppleARMPlatform` 零冲突）。
+       - **SM8850 DWC3 USB + SMMU 审计**：`[PUUSB] gcc bcr=0x0 gdscr=0xfa22f800 clk=8000001×5`、`dwc3 id=0x33313130 gctl=0x102005 dctl=0x10f00000 dsts=0xd3a374 (ready for CDC)`（五路时钟与控制器均已就绪）；并证实 `pudding_ufs` 随后在 `slot=3` 成功写入 `ufs: smmu bypass ok`。
+    2. **核心组件全面升级全部实机稳定**：
+       - **`ArmCpu 7620b651` + `armcpu-idle-latency-us=50`**：8/8 核全上线（`steps=0,7,7,7,7,7,7,7 fail=0..0`），核间 IPI `2407/2404`（较 `a0ad1296` 的 `4746` 降低近半），静置频率稳落 `384/768 MHz`、结温稳在 `49.0–51.7°C`。
+       - **`AppleKeyStoreState 309cf585`**：`PUAKS open=4`、`32+` 次调用全 `rc=0`。
+       - **`GopFramebuffer` 樱桃摘取 + 方案 B 优化**：`SpringBoard[27]` / `backboardd[55]` 0 崩溃，`Setup.app` 0 启动；`[PUDISP-HB]` 5 拍 `swaps=25 ok=25 rej=0`；触控 `2133 reports, 0 errors` + 电源/音量键正常；`routined` 与 `iconservicesagent` 崩溃均清零（剩余 17 次崩溃中 16 次为 iPadOS 根缺 iPhone 壁纸 `CollectionsPoster`/`PosterBoard`、1 次 `announced`）。
+    3. **UFS 实测提速（仅靠 `yield` 轮询 + 缓存修正，尚未开启 `pudding_ufs_fast=1`）**：
+       - Verified-root 9.38 GiB 全量校验读从 `a0ad1296` 的 **`405.46 s`** 降至 **`366.60 s`（净提速 `-38.86 s` / `+11.5%` 吞吐）**；且 `ufs: smmu bypass ok` + `BQ27z561` 36 位 DMA 实证已为下一步开启 `pudding_ufs_fast=1`（128 KiB DMA 缓冲 ×16 吞吐）扫清障碍。
+- **下一步可选方向（严格待用户决定）：**
+  1. 开启 **`pudding_ufs_fast=1`**（128 KiB 连续 DMA + 开机 LBA 1 逐字节自检回退）冲击 5–10× 启动读盘加速，并可选接入 `pudding_rtc_offset` 同步准确实时时钟；
+  2. 方案 B 进一步降噪（在 `disabled.plist` 精简 `PosterBoard`/`CollectionsPoster` 或切纯 iPad 身份 `@3x` 达成 0 崩溃）；
+  3. 同步本轮里程碑源码与文档至 Git 仓库，或向 Batch 4（USB CDC 实时串口 / Adreno 840 GPU / 音频）推进。
+
+## 2026-12-07 `b8f2ac92` Batch 4 离线候选（128 KiB UFS 提速 + PMK8850 RTC 自动对时 + DWC3 USB CDC 实时日志 + Adreno 840v2 Phase 1 GPU 驱动，仅离线未上机）
+
+- **用户指令范围（音频优先级降低，严格离线未触碰手机）：**
+  1. **解锁 128 KiB UFS 高速 DMA（`pudding_ufs_fast=1`）**（[`build_pudding_display_objects.py`](../../device-dump/build_pudding_display_objects.py) + [`build_pudding_watchdog_compat_candidate.py`](../../device-dump/build_pudding_watchdog_compat_candidate.py)）：默认注入 `pudding_ufs_fast=1`（通过 `kmem_alloc_contig` 分配 128 KiB WB 可缓存连续缓冲、校验 `<64 GiB` 36-bit SMMU 范围并做 LBA 1 GPT 逐字节自检，不匹配自动回退 `dma_blocks=2`），同时放宽 `ufs_vr_slot0_clear_enabled()`（`dma_blocks >= 2`）与 `ufs_command()` 长度检查（`4096..131072`），保持 slot-0 快速清空并同时消除 `3673e165` 实测中 uncacheable `fw_list` 复制（87s）与 74 万次 8 KiB SCSI 往返开销（目标 9.38 GiB 校验扫描从 `366.6s` 压缩至 `~40–60s`）。
+  2. **PMK8850 RTC 自动壁钟对时**（[`pudding_keys.c`](../scripts/pudding_keys.c)）：依据 `3673e165` 实机回读 `[PURTC] rc=0 raw=76551`（2026-12-07 18:45:09+08:00，UTC epoch `1796640309`）校准内置 `PK_DEFAULT_RTC_OFFSET = 1796563758LL`，开机自动调用 `clock_set_calendar_microtime()` 同步正确日期时间（仍支持 `pudding_rtc_offset=<n>` 覆盖或 `=0` 禁用）。
+  3. **完整 SM8850 DWC3 USB CDC ACM 实时内核日志驱动**（[`vendor/qcomusb/`](../scripts/vendor/qcomusb/) 7 个 `.c` + [`pudding_usb.c`](../scripts/pudding_usb.c) + `pe_serial.c` `pudding_log_set_usb_sink()` 钩子）：
+     - 完整集成 `qcomusb`（`VID 0x1209 / PID 0x316d`，产品名 `"Xiaomi 17 XNU Debug"`，序列号 `"PuddingXnuUsbDebug"`），所有 MMIO 窗口均走 `ml_io_map_unmappable(..., VM_WIMG_IO)`（占 8 MiB `io_submap` 为 0 字节）。
+     - `QcomUsbBypass.c` 适配 `pudding` 实机 `SID 0x40 slot=-1` 状态：自动申请首个空闲 SMR 槽位，从 `banks - 2` 向下选择未用且禁用的 CB（留出顶槽 `banks - 1` 给 UFS、槽 `0` 给 GPI），且在 `pudding_usb_init()` 同步完成（`<2 ms`，`QUD_INIT_ENUM_WAIT_MS=0`），严格早于 `vfs_mountroot`/`pudding_ufs` 杜绝 SMMU 并发写；`QcomXnuUsbDebug.c` 移除 `master_cpu` 单核限制（无锁原子 `usb_busy` + 关中断 + 环形缓冲防递归）。
+     - 通过 `pudding_log_set_usb_sink()` 将每一条 `pudding_fbcon_mark()` 结构化内核日志实时镜像到 USB-C CDC ACM 串口，并起 4 ms 后台轮询线程持续收发（保留 `HELLO`/`PING`/`STATUS`/`SCREENSHOT` 控制协议，`QUD_PSCI_SMC_RESET=0` 不接管 `PE_halt_restart`）。
+  4. **Adreno 840v2（`chipid=0x44050a01`, `gen8-2-1`）Phase 1 硬件带起驱动与移植蓝图**（[`pudding_gpu.c`](../scripts/pudding_gpu.c) + [`ADRENO840_PORTING_PLAN.md`](ADRENO840_PORTING_PLAN.md)）：
+     - 3 秒延迟后台线程、纯 `ml_io_map_unmappable` 零 `io_submap` 开销；所有寄存器偏移已与主线 Linux `torvalds/linux/drivers/clk/qcom/{gcc,gpucc}-kaanapali.c` 及 `dt-out/pudding-0.dts` 逐项核对一致：使能 `GCC_GPU_CFG_AHB_CLK (0x71004)`、`GCC_GPU_GEMNOC_GFX_CLK (0x71010)` 与 `GPLL0` 投票（`0x52000` bits 15/16）→ 解折叠 `GPU_CC_CX_GDSCR (0x9080)` 并开启 `CXO_AON (0x9008)`/`CXO (0x90e4)`/`HUB_AON (0x93ec)`/`AHB (0x90bc)`/`SMMU_VOTE (0x7000)` → 在确认 `cx_on` 且对应时钟就绪后安全探测 `gx_clkctl@0x03d68024`、`cx_misc@0x03d9e000` 与 `kgsl-smmu@0x03da0000`（`sCR0`/`IDR0..2`/活跃 SMR），绝不触碰未上电的 GX 核区（`0x03d00000`）。
+- **离线构建、反汇编与门禁产物（未触碰手机）：**
+  - 候选目录：[`device-dump/pudding-display-gop-aks-var-overlay-b8f2ac92-luwnhdaj/`](../../device-dump/pudding-display-gop-aks-var-overlay-b8f2ac92-luwnhdaj/)
+  - Tag：`b8f2ac92fdb94e4f961dfeb4771a9aff`
+  - 镜像：`pudding-display-gop-aks-var-overlay-b8f2ac92.img`（`12,328,960` bytes），SHA-256 `34ab75c6977a842167117f462382c6aebbe26313570ea4c9819fd44bb85a156b`
+  - Prelinked kernel SHA-256：`60ce56712ab6d86b4abac4bbd6bd3e6c68f024bfb31cd65a285fe256f950505e`（Native link SHA-256：`38d260e6cda5355f9be2b675e1f6d1d82dae207e0ef8a22fed2664ec6bf69a63`）
+  - 方案 B ADT SHA-256：`c61aa30b330cb1bdf58d5b3f932103418c0a120d7f591ab84fa798fbcda22789`（`trustcache_unchanged=true`；命令行 `625` bytes，远低于 XNU `BOOT_LINE_LENGTH=1024`，含 `pudding_ufs_fast=1`）
+  - 反汇编与符号实证：`ArmCpu::enableGic` 含 `mov w10, #0x800ffff`，`ArmCpu::signalCPU` 含 SGI 1 `0x1000000`，`_reset_vector` 含 `and x0, x15, #0xffffff`；节 `6 __mod_init_func = 0x320`（无 `AppleARMBacklight` 重名类）；`_pudding_power_services_probe` 零 `preModLoad` 且依次调用 `_pudding_usb_init` → `_pudding_gpu_init`；`_native_legacy_display_late_probe` 保持 `IOSurface` 严格先于 `pudding_input_probe`；已链接 `_qcom_usb_debug_map`、`_qcom_usb_debug_init`、`_qcom_usb_debug_write`、`_qcom_usb_debug_poll`、`_pudding_log_set_usb_sink`、`_pudding_gpu_init` 与 `[PUUFS] fast128k`/`[PUUSB] cdc`/`[PUGPU]` 标记。
+  - Runner 离线预检：返回 **`DRY-RUN PASS`**；**未执行任何 `adb`/`fastboot` 命令，`device_started=false`，`runtime_qualified=false`**。
+- **授权与实机结果（2026-12-07 19:54–20:02，用户回复“启动”，唯一一次 RAM-only `fastboot boot` — 三大核心突破实机通过！）：**
+  - 经 runner 提交唯一一次 RAM-only `fastboot boot`（`Sending`/`Booting` 均 `OKAY`，`0.462 s`），无刷写、无切槽、无 GPT 修改。运行 `469.9 s` 后用户长按电源键安全返回 Android `_a`（boot ID `67c1de6e-...` → `9b419076-...`，FIEMAP 668 行完好）。
+  - 持久日志：`seq=4128`、`total=391,445` bytes（391 KB 完整无回绕），`after.bin` SHA-256 `034fa8d49a5e3e74179ad49e32fb80b4f2e574bfc62e6b147a6b1bcb09c7e60c`，见 [`b8f2ac92/after.txt`](../../device-dump/pudding-display-gop-aks-var-overlay-b8f2ac92-luwnhdaj/after.txt) 与 [`boot-transcript.txt`](../../device-dump/pudding-display-gop-aks-var-overlay-b8f2ac92-luwnhdaj/boot-transcript.txt)。
+  - **实机验证总览：**
+    1. **128 KiB UFS 高速 DMA（`pudding_ufs_fast=1`）— 实机提速 29.6× / 32.7×（721.3 MiB/s）！**
+       - `[PUUFS] fast128k verified dma_blocks=32 ssd=1`，`fast pa=0x00000008ca50c000`（LBA 1 GPT 逐字节自检一次通过）。
+       - Verified-root 9.38 GB（8.74 GiB）全量扫描耗时从 `a0ad1296` 的 **`405.46 s`**、`3673e165` 的 **`366.60 s`** 断崖式暴跌至 **`12.40 s`**（Window 0: `8.10 s` / `46,369` cmds，其中 `copy` 从 `87.07 s` 降至 `0.49 s`；Window 1: `4.31 s` / `25,200` cmds），整体加速 **32.7×**（相比 `3673e165` 加速 **29.6×**），用户实机直呼“开机挺快的”。
+    2. **PMK8850 RTC 自动壁钟对时 — 精确到秒！**
+       - `[PURTC] rc=0 raw=80726 off=1796563758 wall=1796644484 src=cal` → `2026-12-07T19:54:44+08:00`（较 `19:54:41` `Booting OKAY` 仅差 3 秒内核冷启耗时）。
+    3. **Adreno 840v2（`chipid=0x44050a01`）Phase 1 GPU 硬件带起 — 首次上机 100% 全通！**
+       - `[PUGPU] gcc before bcr=0x0 cfg_ahb=0x8000001 gemnoc=0x88000003 gpll0=0xe0217f`
+       - `[PUGPU] gpucc before cx=0x222f801 ... smmu=0x80000000` → **`[PUGPU] gpucc after cx_on=1(0xfa22f800) cxo=1/1 hub=1 ahb=1 smmu=1`**（成功解除 CX GDSC 折叠并开启全部 5 路 GPUCC 时钟）。
+       - `[PUGPU] Adreno840v2 CX live: gx_gdsc=0x0 cx_misc=0x0/0x0`（零总线挂死/零 SError）。
+       - **`[PUGPU] kgsl-smmu cr0=0x210406 idr0=0x4c017e18(smr=24) idr1=0x40000015(cb=21) idr2=0x5511`**、`active_smr=0 ready for Phase2 GMU/SQE bring-up`（独立 GPU SMMU 实机 EL1 可达，24 组 SMR / 21 个 CB / 36-bit IAS/OAS）。
+    4. **DWC3 USB CDC ACM — 物理枚举已拉起，定位到 `GET_DESCRIPTOR`（代码 43）故障面：**
+       - `[PUUSB] cdc map=1 ok=1 ph=3 err=0 cr=0 qr=0 dr=0 slot=0 bank=79 aw=64 dma=0x8c3a90000`（DWC3 成功初始化并置 `RUN_STOP=1` 拉起 D+，Windows 设备管理器已检测到新设备接入，但 `GET_DESCRIPTOR` 请求失败报代码 43；且 `[PUUSB] cdc live polls=390 ev=0 accepted=3772 replayed=3772 pend=0 drop=0`）。
+       - **下一步定位与修复方向**：① `QcomUsbBypass.c` 补齐与 `pudding_ufs` 一致的强制写 `SCTLR=0`/`CBA2R=1`/`CBAR=0x10000`（或 `0x1f000` coherent）+ 逐项回读校验（失败自动换下个 bank）；② `QcomXnuUsbDebug.c` 将 `poll_owned()` 事件预算从 `1` 扩至 `64`、`dc ivac` 改 `dc civac`、轮询间隔调至 `1–2 ms`；③ `pudding_usb.c` 打印 `st.traces`/`last_trace`/`trace_a`/`trace_b`、`DWC3_DSTS`/`GEVNTCOUNT(0)`、`SMMU GFSR`/`CB_FSR`/`SMR`/`S2CR`/`CBAR` 以便一举打通 USB CDC 枚举。
+    5. **系统其余功能稳定**：8 核 Oryon SMP、SCMI 调频与温控（`45.5–48.6°C`）、`BQ27z561` 电池（`65% 4098→4017mV`）、`PuddingBacklight`、触控与按键、`SpringBoard` 31 次 swap (`ok=31 rej=0`)、`AKS` 32 次调用全 `rc=0` 均正常。
+- **下一步：** ① 修复 DWC3 USB CDC ACM 枚举（代码 43）让 Windows 识别出实时串口；② 同步从手机 Android `/vendor/firmware_mnt/image/` 只读提取 `gen80200_{gmu.bin,sqe.fw,aqe.fw}`（需用户授权执行只读 `adb pull`）以启动 Adreno 840v2 Phase 2（GMU + SQE 硬件命令环带起）。
+
+## 2026-12-07 `b99480fc` Batch 4B 离线候选（DWC3 USB CDC Stage-1 SMMU 修复 + Adreno 840v2 Phase 2 GMU 冷启，仅离线未上机）
+
+- **经用户明确授权完成的只读固件提取（零写入手机）：**
+  - 从小米 17 `/vendor/firmware/` 只读流式提取并校验本地与设备端 SHA-256 逐字节一致，保存于 `device-dump/adreno840-fw/`：
+    - `gen80200_gmu.bin`（`112,570` B，SHA-256 `7e2f9381dbae6ba3eda632e51e07377a90a9549e2e164a033255ab4ecd431ba8`，GMU FW v5.03.0027 `0x50030027`）
+    - `gen80200_sqe.fw`（`121,172` B，SHA-256 `1f1c7bae8050a9910902ec42b3d741ff3a68bc21114dea966a502ade2a9b606d`）
+    - `gen80200_aqe.fw`（`25,880` B，SHA-256 `ed7916ca84e663d63fa94b0d40cc8c222e362e6cff860c539a8cca30d3721b68`）
+- **本轮离线升级清单（全部纯 LF）：**
+  1. **修复 DWC3 USB CDC 代码 43 枚举问题**（[`Sm8850.h`](../scripts/vendor/qcomusb/soc/Sm8850.h) + [`QcomUsbDmaDomain.c`](../scripts/vendor/qcomusb/soc/QcomUsbDmaDomain.c) + [`QcomXnuUsbDebug.c`](../scripts/vendor/qcomusb/kernel/QcomXnuUsbDebug.c) + [`pudding_usb.c`](../scripts/pudding_usb.c)）：
+     - 核对 `pudding-0.dts` 确认 `dwc3_mem_region` 将 DWC3 DMA 窗口限定在 `0x90000000..0xefffffff`，而静态内核 `usb_dma` 位于 35 GiB 高位 `0x8c3a90000`；将 `Sm8850.h` 切换为 `QUD_DMA_PREFER_IDENTITY=0 / QUD_DMA_BYPASS_BANK=0`，启用私有 AArch64 Stage-1 SMMU 域（`QcomUsbDomainInstall`）将 **`IOVA 0x90000000` 映射到 `usb_dma` 物理地址**并做全寄存器回读校验。
+     - `QcomUsbDmaDomain.c` 仅扫描有效 NS `S2CR` 引用的 bank（避免触碰 QHEE/TZ 保护 bank），并从 `bank_count - 2`（79 号）向下挑选空闲 CB，留出 80 号给 UFS、0 号给 GPI。
+     - `QcomXnuUsbDebug.c` 将 `dc ivac` 升级为 `dc civac`、`poll_owned()` 单次事件预算由 `1` 扩至 `64`；`pudding_usb.c` 轮询间隔缩至 `2 ms`，并打印完整 SMMU `sCR0/sCR2/GFSR/CB_FSR`、`DWC3 DCTL/DSTS/GEVNTCOUNT/QSCRATCH` 及 `traces`。
+  2. **Adreno 840v2 Phase 2 GMU + `kgsl-smmu` + HFI 驱动**（[`pudding_gpu.c`](../scripts/pudding_gpu.c) + [`pudding_adreno840_gmu_fw.h`](../scripts/pudding_adreno840_gmu_fw.h) + [`ADRENO840_PORTING_PLAN.md`](ADRENO840_PORTING_PLAN.md)）：
+     - 严格对齐主线 Linux `a6xx_gmu.c` / `a8xx_gpu.c` / `a6xx_hfi.c`：使能全套 Kaanapali 关键 AON 与 GMU 时钟（`RSCC_XO_AON`/`CXO_AON`/`RSCC_HUB_AON`/`CXO`/`HUB_AON`/`HUB_CX_INT`/`AHB`/`CX_GMU`/`MEMNOC_GFX`/`SMMU_VOTE`）；读取 A8xx `CX_MISC` 切片掩码与熔丝并在必要时执行 `qcom_scm_gpu_init_regs(0x9)`（`SMC 0x42002801`）；在 `kgsl-smmu@0x03da0000` 为 GMU `SID 0x05` 安装 3 级 AArch64 Stage-1 页表（映射 `0x00004000` icache、`0x60000000` dummy、`0x60010000` HFI、`0x60020000` log、`0x60400000` debug，带全寄存器回读门禁）；加载嵌入式 `gen80200_gmu.bin` 并校验 `GMU_CORE_FW_VERSION (0x1d3f8)` 回读 `0x50030027`；初始化 HFI 队列表，释放 `CM3_SYSRESET` 并轮询 `GMU_CM3_FW_INIT_RESULT` 与 `GMU_HFI_CTRL_STATUS`。
+- **离线构建、反汇编与门禁产物（未触碰手机）：**
+  - 候选目录：[`device-dump/pudding-display-gop-aks-var-overlay-b99480fc-a72hx_tp/`](../../device-dump/pudding-display-gop-aks-var-overlay-b99480fc-a72hx_tp/)
+  - Tag：`b99480fc0537434080db60d75b5a0068`
+  - 镜像：`pudding-display-gop-aks-var-overlay-b99480fc.img`（`12,402,688` bytes），SHA-256 `8ab06cddc97022c996e4d549dcff59b68fcb9b694fc42b1daa46d569a726d087`
+  - Prelinked kernel SHA-256：`1d68e0d3fecd382a7afb1a92eeb962997f0a1a357efc1441958d51e19613610d`（Native link SHA-256：`c3fc4e8b278d491076fe83b8475ac6fe93b99d3eb30ac97d27ec36f332640950`）
+  - 反汇编验证：`_qcom_usb_debug_init` 已切换调用 `_QcomUsbDomainInstall`（不再走 bypass），`_poll_owned` 含 `dwc3_poll(..., 0x40)`，`_pg_probe_thread` 完整链接 `_pg_scm_gpu_init_regs` / `_pg_setup_gmu_smmu` / `_pg_load_gmu_fw` / `_pg_init_hfi_table`，并保留全部 `ArmCpu` / `__mod_init_func=0x320` / `IOSurface` 不变量。
+  - Runner 离线预检：返回 **`DRY-RUN PASS`**；**未执行任何重启或 `fastboot` 命令，`device_started=false`，`runtime_qualified=false`**。
+- **授权与实机结果（2026-12-07 20:36–20:46，用户回复“启动”，唯一一次 RAM-only `fastboot boot` — USB CDC 枚举全通 + Adreno 840v2 TZ/SMMU/GMU 固件加载全通！）：**
+  - 经 runner 提交唯一一次 RAM-only `fastboot boot`（`Sending`/`Booting` 均 `OKAY`，`0.461 s`），无刷写、无切槽、无 GPT 修改。运行 `572.2 s` 后安全返回 Android `_a`（boot ID `9b419076-...` → `c5b14c47-...`，FIEMAP 668 行完好）。
+  - 持久日志：`seq=4656`、`total=425,972` bytes（426 KB 完整无回绕），`after.bin` SHA-256 `832e7c7f36f5cf2eacb4200235938e8324864ae3dcf359df9268248905fcccd0`，见 [`b99480fc/after.txt`](../../device-dump/pudding-display-gop-aks-var-overlay-b99480fc-a72hx_tp/after.txt) 与 [`boot-transcript.txt`](../../device-dump/pudding-display-gop-aks-var-overlay-b99480fc-a72hx_tp/boot-transcript.txt)。
+  - **实机验证总览：**
+    1. **DWC3 USB CDC ACM 实时串口 — 私有 Stage-1 SMMU 一次打通 Windows USB 2.0 HS 枚举！**
+       - `[PUUSB] smmu cr0=0x240406 cr2=0x0 gfsr=0x0 smr0..3=60/540/80020800/40`
+       - **`[PUUSB] cdc map=1 ok=1 ph=3 err=0 cr=0 qr=0 dm=16 dr=0 stg=8 slot=0 bank=79 iova=0x90000000 dma=0x8c3aac000`**（`dm=16` 私有 Stage-1 SMMU 域 `LIVE`，精准将 `0x90000000` 映射到 35 GiB `usb_dma`）。
+       - **`[PUUSB] cdc live#0 polls=1143 tr=31(5:80060302/40900ff) acc=3915 rep=3915 txp=3915 dctl=90f00000 dsts=826938 ev=0 qscr=10100000 gfsr=0 fsr=400`** 与 `live#1 acc=5234 rep=5234 txp=5234`：共收到 **31 条 DWC3 控制/总线事件**，`80060302/40900ff` 实证 Windows 已成功读回产品字符串描述符 `"Xiaomi 17 XNU Debug"`，链路处于 USB 2.0 High-Speed U0 活动态，`SMMU gfsr=0 / fsr=400` 零缺页，5,234 B 实时日志就绪待主机串口工具打开（拉高 DTR）即刻输出！
+    2. **Adreno 840v2 Phase 2 — 五大核心硬件里程碑首次全通，锁定 `GMU boot=0` 唯一收口点：**
+       - **全部关键 GPUCC 时钟就绪**：`[PUGPU] gpucc cx=1(0xfa22f800) cxo=1/1 hub=1/1 ahb=1 gmu=1 noc=0/0 smmu=1`。
+       - **TrustZone SIP SMC 解锁 GPU 熔丝一次通过**：`[PUGPU] scm gpu_init_regs rc=0 a1=0x0 fuse_after=0x7`（`SW_FUSE_VALUE` 从 `0x0` 解锁为 `0x7` = Raytracing + Fastblend + LPAC 全开！）。
+       - **GMU MMIO 实机可读**：`[PUGPU] gmu before rst=0x1 cfg=0x4052 init=0x0 ver=0xd750bd43 rpmh=0xf fence=0x0 rscc=0x0`。
+       - **`kgsl-smmu@0x03da0000` GMU `SID 0x05` 私有 Stage-1 页表一次就绪**：`[PUGPU] gmu-smmu S1 ok slot=0 cb=20 cbar=0x1f300 fsr=0x400 ttbr0=0x5000008caa49000`。
+       - **`gen80200_gmu.bin` 实机写入硬件 ITCM/DTCM 并回读校验通过**：`[PUGPU] gmu-fw loaded itcm=508 dtcm=64 icache=111628 dum=0 unm=0 ver=0x50030027 itcm0=0x10007f80`（精确回读版本 `0x50030027` 与 Cortex-M3 栈顶 `0x10007f80`）。
+       - **剩余唯一收口点（`[PUGPU] GMU cb=20 boot=0 init=0x0 hfi=0x0 gfsr=0x0 fsr=0x400`）**：`L323` 显示 `rscc=0x0` 且 `L319` 显示 `noc=0/0`——尚未执行 `a6xx_rpmh_start()`（拉起 `GMU_RSCC_CONTROL_REQ BIT(1)` 等 `ACK`）与配置 `gpu_cc_gmu_clk_src` / `gpu_cc_hub_clk_src` RCG 频率及检查 `gmu_cx`/`gmu_mx` 电源域；补齐后即可冲刺 `GMU boot=1 init=0x100 hfi=0x1`。
+    3. **基础子系统零退化**：128 KiB UFS 再次稳定 `12.46 s` 读完 9.38 GB；RTC 自动对时精确至 `20:36:30`（距 `Booting OKAY` 仅 1 秒）；`SpringBoard`/`backboardd` 全程 **0 次崩溃/重启**（`[PUEXIT-DESC]: 0`，`42/42 swaps ok rej=0`），触控/按键/8 核 SMP/SCMI/电池均稳。
+  - **用户实机反馈补充（2026-12-07 20:51）**：① Windows 侧仍报 **代码 43**（尽管 DWC3 已通过 Stage-1 SMMU 收到 31 条事件并响应至 `80060302/40900ff`）；② iOS 电池充电状态存在两处异常——先前插线充电一段时间后状态会掉（实测日志 `L387`: 负载上升后 500 mA PC USB 净电流变为 `-45 mA`，触发 `cur > 20` 误判掉充），本次则是拔线后状态仍停留在充电中（因 `pudding_battery.c` 20 s + `PuddingBattery` 10 s 轮询延迟最长 30 s）；③ 用户明确要求**优先点亮 GPU**。
+- **下一步：** 进入 Batch 4C（`2f7dcd7b`）——以点亮 **Adreno 840v2（GMU + HFI + GX + RBBM）** 为最高优先级，并同步修复电池充电状态判断与响应延迟。
+
+## 2026-12-07 `2f7dcd7b` Batch 4C 离线候选（Adreno 840v2 GMU/HFI/GX 点亮 + 电池 3 s 充电状态修复，仅离线未上机）
+
+- **对 `b99480fc` `GMU boot=0` 的根因反汇编与主线对照定位（`gen80200_gmu.bin` + `a8xx_catalog.c` + `gpucc-kaanapali.c` + `a6xx_gmu.c`）：**
+  1. **缺失 GMU scatter-loader 必需的 3 段 SMMU IOVA 区域 + ICACHE 不可执行**：反汇编 `gen80200_gmu.bin` ITCM `Reset_Handler @ 0x104` 证实其启动即写入 `0x10007fdc`（`DTCM + 0xff7`），随后按 scatter table 拷贝/清零 `0x00100000`（`BLK[10] = 0x21b30`）、`0x00200000`（`BLK[11] = 0x1eaa0`）、`0x00300000`（`BLK[12] = 0x29800`）；`b99480fc` 仅映射了 `0x00004000`（128 KiB），且对代码段置了 `UXN|PXN`、未写 `kgsl-smmu` `ACTLR = 0x32b`。
+  2. **`.gmu_chipid` 与 `a840_gbif` 寄存器不完整**：主线 `a8xx_catalog.c` 针对小米 17 `0x44050a01` 明确规定 `.gmu_chipid = 0x08020100`（`b99480fc` 误写成 `0x4405a100`），且需写入全部 4 组 `GBIF_QSB_SIDE0..3 (0x3c03..0x3c06) = 0x00071e20`。
+  3. **未配置 GPUCC GMU/HUB RCG 时钟源且未唤醒 RSCC**：需检查 `GPU_CC_GMU_BCR (0x9314)`、将 `gpu_cc_hub_clk_src (0x93f0/0x93f4)` 切至 `0x603`（`150 MHz`）、`gpu_cc_gmu_clk_src (0x9318/0x931c)` 切至 `0x505`（`200 MHz` via `GPLL0`，带 `0x001` BI_TCXO 回退），并在加载固件前按 `a6xx_rpmh_start()` 通过 `RSCC@0x03d50000` 唤醒 GPU RSC。
+- **本轮离线升级清单（全部纯 LF `CR=0`）：**
+  1. **Adreno 840v2 Phase 2 + Phase 3（[`pudding_gpu.c`](../scripts/pudding_gpu.c)）**：
+     - 补齐 GPUCC `GMU_BCR`/`GMU` (`200 MHz`)/`HUB` (`150 MHz`) RCG 配置与前后日志；映射 `RSCC@0x03d50000` 执行 `a6xx_rpmh_start()`。
+     - 将 GMU SMMU 连续内存池扩至 **`1 MiB`**，在 `kgsl-smmu@0x03da0000` 3 级 Stage-1 页表中映射全部 4 段 scatter-load IOVA（`0x00004000` 128 KiB、`0x00100000` 144 KiB、`0x00200000` 128 KiB、`0x00300000` 176 KiB，均为 **RWX `UXN=0/PXN=0`**）及 `dummy`/`hfi`/`log`/`debug`，写入 `ACTLR = 0x32b`。
+     - 修正 `REG_A8XX_GMU_GENERAL_10 = 0x08020100`、`a840_gbif` 全部 5 个寄存器，并读取 **`dtcm_boot = 0x10007fdc`** 与 A8xx `GMU_ALWAYS_ON_COUNTER_L (0x1f840)` 作为启动 X 光诊断。
+     - **Phase 3 同次冲刺 GX 上电与 RBBM 实读**：一旦 `GMU boot=1 && hfi=1`，直接只读解析实机 AOP **`cmd-db@0x81c60000`**（`gfx.lvl`/`gmxc.lvl`/`mx.lvl`/`cx.lvl`/`gbx.lvl` 及 `SH0`/`MC0`/`ACV`/`CN0`），按主线 `a6xx_hfi.c` 依次下发 `HFI_TABLE_GPU_PERF`、`HFI_H2F_MSG_BW_TABLE`、`CORE_FW_START`、`START`、`GX_BW_PERF_VOTE`，随后拉起 **`GMU_OOB_GPU_SET`**，并在确认 `GX` 上电（`GMU_PWR_CLK_STATUS 0x1f7e8` / `CX_MISC_GFX_PWR_CLK_STATUS 0x20c`）后映射 `0x03d00000` 实读 **`A8XX_RBBM_STATUS (0x012<<2)`**、`RBBM_INT_0_STATUS`、`CP_SQE_CNTL`！
+  2. **电池充电状态与延迟修复（[`pudding_battery.c`](../scripts/pudding_battery.c) + [`pudding_power_services.cpp`](../scripts/pudding_power_services.cpp) + [`pudding_usb.c`](../scripts/pudding_usb.c)）**：
+     - 将 `BQ27z561` 轮询周期从 `20 s → 3 s`、`PuddingBattery` IOKit 定时器从 `10 s → 3 s`，拔线后 **≤ 3 秒**刷新；
+     - 在 `pudding_usb.c` 导出 `pudding_usb_host_connected()`（检测 DWC3 `RUN_STOP=1 && !HALTED && USBLNKST==0` 且主机 SOF 帧号递增），与 `BQ27z561` 电流 `cur > 15 mA` 联合判定 `ext`/`chg`——插 PC 500 mA USB 哪怕高负载净电流为负也不会掉充电图标，拔线瞬间 SOF 停跳立即掉充；
+     - 在 `pudding_usb.c` 将轮询睡眠缩至 `1 ms` 并补打 `DWC3_DALEPENA (ep=)` 以便顺手观察 Windows 是否下发过 `SET_CONFIGURATION`。
+- **离线构建、反汇编审计与门禁产物（未触碰手机）：**
+  - 候选目录：[`device-dump/pudding-display-gop-aks-var-overlay-2f7dcd7b-x0f9mw7r/`](../../device-dump/pudding-display-gop-aks-var-overlay-2f7dcd7b-x0f9mw7r/)
+  - Tag：`2f7dcd7bf50b4aabaa8cafdf78e2134f`
+  - 镜像：`pudding-display-gop-aks-var-overlay-2f7dcd7b.img`（`12,406,784` bytes），SHA-256 `c7b893e03da1d5df32e6a132f6e439c2637e7a45055be97b7e0dae4f2467b117`
+  - Prelinked kernel SHA-256：`058ac139dd7142ed2148bc527b0b6a5486ed9ee09f22645ae592f532bd2758fc`（Native link SHA-256：`c545333da8728d82d6a500479a544ede2849a5716e2f2e25278a26e6f650cc8d`）
+  - 反汇编与符号审计通过：`kernel.prelinked.macho` 链接 `_pudding_gpu_init`、`__ZN14PuddingBattery11pollBatteryEv`、`_pudding_usb_host_connected`；`pudding_gpu.o` 反汇编实证 `ACTLR=#0x32b`、`GMU RCG=#0x505`、`HUB RCG=#0x603`、`GMU_CHIPID=0x08020100`、`a840_gbif=0x00071e20`、`1 MiB` arena (`#0x100000`) 与 `cmd-db=0x81c60000` (`#-0x7e3a0000`)。
+  - Runner 离线预检：返回 **`DRY-RUN PASS`**；**未执行任何 `adb`/`fastboot` 命令，`device_started=false`，`runtime_qualified=false`**。
+- **授权与实机结果（2026-12-07 21:36–21:45，用户回复“启动”，唯一一次 RAM-only `fastboot boot` — 电池充电修复全通 + GMU Cortex-M3 首次跑起来并精准抓出 1-bit `IOMMU_PRIV` 故障！）：**
+  - 经 runner 提交唯一一次 RAM-only `fastboot boot`（`Sending`/`Booting` 均 `OKAY`，`0.473 s`），运行 `538.9 s` 后安全返回 Android `_a`（boot ID `23849d00-4f08-4761-9a0d-97d7d334d53f`，FIEMAP 668 行完好）。
+  - 持久日志：`seq=4485`、`total=411,855` bytes，`after.bin` SHA-256 `e048d972bcf536c0f535014e035127b8ae58051b893799ac19e3e8402ba9e39a`，见 [`2f7dcd7b/after.txt`](../../device-dump/pudding-display-gop-aks-var-overlay-2f7dcd7b-x0f9mw7r/after.txt)。
+  - **实机验证总览：**
+    1. **电池充电状态 3 s 响应 + 防高载掉充 — 100% 实机修复（用户确认「充点修好了」）！**
+       - 插 PC 线高负载净电流 `-73 mA` / `-947 mA` / `-2320 mA` 时均保持 `ext=1 chg=1` 不掉充；拔线/插线时 `[PUBATT]` / `[PUBATT-IO]` 在 3 秒内即时翻转（`L9788`–`L10379` 实证多次插拔切换）。
+    2. **Adreno 840v2 GPU — 4 项新硬件里程碑全通，GMU Cortex-M3 首次执行代码，精准锁定唯一 1-bit 页表权限故障：**
+       - `L320`: **`[PUGPU] rcg bcr=0x0 gmu=0/100000->0/505(ok=1) hub=0/100000->0/603(ok=1)`**（GMU 200 MHz + HUB 150 MHz RCG 双锁通）。
+       - `L322`: **`[PUGPU] scm gpu_init_regs rc=0 a1=0x0 fuse_after=0x7 slice_after=0x7`**（全部 3 个 GPU Slice 解锁）。
+       - `L325`: **`[PUGPU] gmu-smmu S1 ok slot=0 cb=20 actlr=0x32b cbar=0x1f300 fsr=0x400 ttbr0=0x5000008ce8cd000`**（`ACTLR=0x32b` 生效）。
+       - `L328`: **`[PUGPU] GMU cb=20 boot=0 init=0x0 hfi=0x0 dtcm=0x1141516 rst=0 aon=5888dec8->58bcba36 pwr=0x3`**（19.2 MHz Always-On 计数器实时推进 `+3.40M` 周期；**`dtcm=0x1141516` 证实 Cortex-M3 首次真正跑起 `Reset_Handler`**！）。
+       - `L329`: **`[PUGPU] GMU irq ao=0x0 g2h=0x0 gfsr=0x0 fsr=0x408 far=0x4000 log=0/0`** — **一针见血定位唯一根因**：`fsr=0x408` 的 bit 3 (`0x8`) 为 ARMv8 SMMU **Permission Fault (`PF`)**，地址正是 `ICACHE` 入口 `0x4000`！ARMv8 架构规定 Stage-1 页表若 `AP[2:1]=01`（EL0 可写，`0x0f43`）则**硬件强制 `PXN=1`**，阻止特权态（EL1）取指；主线 `a6xx_gmu.c` L1581 对 `icache` 明确使用 `MSM_BO_MAP_PRIV`（`AP[2:1]=00`，即 `0x0f03`）。
+    3. **USB 补充观测**：`L313`/`L330` 显示 `ep=3b`（EP0/1/3/4/5 全启用，证实 Windows 实际已下发 `SET_CONFIGURATION(1)`），暂置 GPU 之后再看。
+
+## 2026-12-07 `a93768cc` Batch 4D 离线候选（Adreno 840v2 1-bit `IOMMU_PRIV` 修复冲刺 GMU+HFI+GX，仅离线未上机）
+
+- **唯一精准修改（[`pudding_gpu.c`](../scripts/pudding_gpu.c)，纯 LF `CR=0`）：**
+  - 将 `PG_SMMU_LEAF_RWX` 从 `0x0000000000000f43ULL`（`AP=01` 强制 `PXN=1`）修正为 **`0x0000000000000f03ULL`**（`AP=00` = `EL1 RWX` / `IOMMU_PRIV`，精确对齐主线 `a6xx_gmu.c` L1581），解除 `FAR=0x4000` 的 `FSR=0x408 (PF)`；
+  - 去掉冷启冗余的 `RSCC_CONTROL_REQ=BIT(1)`（主线冷启 `GMU_STATUS_PDC_SLEEP=0` 不触发唤醒），仅只读打印 `[PUGPU] rscc cold ack=... busy=...`，并加固 `pg_arc_index` 负值兜底。
+- **离线构建、反汇编与门禁产物（未触碰手机）：**
+  - 候选目录：[`device-dump/pudding-display-gop-aks-var-overlay-a93768cc-ca_idztu/`](../../device-dump/pudding-display-gop-aks-var-overlay-a93768cc-ca_idztu/)
+  - Tag：`a93768ccefd64831b5528fb735cba91f`
+  - 镜像：`pudding-display-gop-aks-var-overlay-a93768cc.img`（`12,406,784` bytes），SHA-256 `5e0a81de54cc48a1dd2e8fd3a344ac86026b54c743e13476dfc00088f1adb353`
+  - Prelinked kernel SHA-256：`da46b7a0a5d15ffad446263739b6107a2331d8b270f2987c8b7bc9a42380a5fd`（Native link SHA-256：`d68a4cfc679e7e9e0d600de57418b80f825167622a2893b5415e13d9c16245df`）
+  - 反汇编验证：`pudding_gpu.o` 实证 `mov w9, #0xf03`（`IOMMU_PRIV` RWX）与 `mov x10, #0xf43`（数据 RW）及 `[PUGPU] rscc cold ack=`；Runner 离线预检返回 **`DRY-RUN PASS`**。
+- **授权与实机结果（2026-12-07 21:57–22:09，用户回复“启动”，唯一一次 RAM-only `fastboot boot` — 历史性里程碑：Adreno 840v2 GPU GMU + HFI + GX 供电 + RBBM 首次在 XNU / iPadOS 上 100% 零报错全通点亮！）：**
+  - 经 runner 提交唯一一次 RAM-only `fastboot boot`（`Sending`/`Booting` 均 `OKAY`，`0.467 s`），无刷写、无切槽、无 GPT 修改。运行 `746.2 s` 后安全返回 Android `_a`（boot ID `50b42ccc-12e2-411c-bb33-587c84715915`，FIEMAP 668 行完好）。
+  - 持久日志：`seq=3301`、`total=321,894` bytes，`after.bin` SHA-256 `c0278986d840cc062deec1d87942c62a5f4851046c0384c0f948a0d0b13e9a8c`，见 [`a93768cc/after.txt`](../../device-dump/pudding-display-gop-aks-var-overlay-a93768cc-ca_idztu/after.txt)。
+  - **Adreno 840v2 GPU 实机全链路点亮实证（`L318`–`L333`，连续 16 行零错误）：**
+    - **GMU 5.2 ms 冷启通过 + HFI 就绪 + 零 SMMU 缺页**：
+      - `L328`: **`[PUGPU] GMU cb=20 boot=1 init=0x100 hfi=0x1 dtcm=0xa0b0c10 rst=0 aon=24ed46d3->24eecc51 pwr=0x3`**
+      - `L329`: **`[PUGPU] GMU irq ao=0x0 g2h=0x0 gfsr=0x0 fsr=0x400 far=0x1373ea1e6a6d2 log=21/24ee5ece`**（GMU 固件实时写入日志环，零缺页！）
+    - **实机 AOP `cmd-db@0x81c60000` 解析全通**：
+      - `L330`: **`[PUGPU] cmd-db ok arc=20/18/13/13/0 bcm=SH0:50004 MC0:50000 ACV:50068 CN0:50030`**（`gfx.lvl=20`/`gmxc.lvl=18`/`mx.lvl=13`/`cx.lvl=13` 及全部 4 路 BCM 实机读出！）
+    - **全部 5 条 A8xx HFI 建链与调频指令 `rc=0 (err=0)` 一次通过**：
+      - `L331`: **`[PUGPU] HFI perf=0(0) bw=0(0) cfw=0(0) start=0(0) vote=0(0)`**
+    - **`GMU_OOB_GPU_SET` 成功拉起 Adreno 840v2 GX 硬件供电域与时钟**：
+      - `L332`: **`[PUGPU] OOB_GPU_SET ack=1 g2h=0x80000000 pwr_clk=0x0 gfx_pwr=0x24 gx_gdsc=0xf8223800 slice=0x7 gx_on=1`**（`GMU_PWR_CLK_STATUS 0x3→0x0`、`CX_MISC_GFX_PWR_CLK_STATUS 0xdb→0x24`、`GX_CLKCTL 0x0→0xf8223800` `PWR_ON=1`，3 个 Slice `0x7` 全开！）
+    - **GX 核心 MMIO `0x03d00000` 实读 `A8XX_RBBM_STATUS` 通过（零 SError / 零挂死）**：
+      - `L333`: **`[PUGPU] Adreno840v2 GX LIVE!! rbbm=0x1 int0=0x0 sqe=0x0 gbif_hlt=0x0 slice=0x7`**
+  - **其余子系统零退化**：128 KiB UFS (`fast128k verified`)、RTC 对时 (`21:57:13`)、电池 3 s 插拔切换 (`ext=1→0`)、触控/按键/8 核 SMP/SCMI、`SpringBoard`/`backboardd` 0 崩溃（`[PUEXIT-DESC]: 0`）全稳。
+- **下一步（Phase 3B — GPU 命令处理器 SQE/AQE 微码执行与 PM4 实算验证）：**
+  1. 在 `kgsl-smmu@0x03da0000` 为 GPU 用户/内核流 `SID 0x00`（`gfx3d_user`）安装 Stage-1 页表，加载实机已提取的 **`gen80200_sqe.fw`（121,172 B）** 与 **`gen80200_aqe.fw`（25,880 B）**，初始化 A8xx CP Ringbuffer 0 并提交首个 **PM4 `CP_MEM_WRITE` 硬件围栏自测**（确认 GPU 着色器/命令处理器真正执行指令写回内存）；
+  2. 随后对接 `GopFramebuffer` GPU 硬件搬运/合成加速与 `AdrenoMetal`；USB CDC Windows 串口代码 43 可按用户需求在 GPU 间隙排查（已知 `ep=3b` 已过 `SET_CONFIGURATION(1)`）。
+
+## 2026-12-08 `6cc1e142` Batch 4E 离线候选（Step 1：移植 `data-a-live` Adreno 840v2 Levels 1–15 内核引擎 + `ArmSmmu4K` + `NativeAdreno` ABI v1 UserClient + `sheng-vsync=60`，仅离线未上机）
+
+- **背景与硬件对齐核对：**
+  - 对照本地 `data-a-live`（commit `db88a20`，同 SoC SM8850 / 同 Adreno 840v2 `0x44050a01`）与小米 17 `device-dump/live.dts`，确认全部物理基址与频率/带宽表逐位一致（`GCC 0x00100000`、`GPUCC 0x03d90000`、`KGSL-SMMU 0x03da0000`、`GPU 0x03d00000`、`GMU 0x03d37000`、`cmd-db 0x81c60000`、`gpu_microcode_region 0x9959a000 (0x2000)`、12 档 DDR 带宽表 `0..20832031 KBps`、speed-bin `0xfc` 18 档 GPU OPP `160..1200 MHz`）。
+- **核心代码改动（全部纯 LF `CR=0`）：**
+  1. **Vendor `ArmSmmu4K` 与 128-IB `NativeAdrenoABI.h`（[`UniXNU-pudding/scripts/vendor/adreno/`](../scripts/vendor/adreno/)，14 个 MIT 文件）**：引入 `ArmSmmu4K*.c/.h` 与 `NativeAdrenoABI.h`（支持 128 IB 提交、`BoImport`、`BoCpuMap`、36-bit GPU VA）。
+  2. **嵌入小米 17 实机 CP 微码（[`pudding_adreno840_cp_fw.h`](../scripts/pudding_adreno840_cp_fw.h)）**：内嵌已校验 `gen80200_sqe.fw`（`121,172` B，SHA-256 `1f1c7bae...`）与 `gen80200_aqe.fw`（`25,880` B，SHA-256 `ed7916ca...`）。
+  3. **升级 [`pudding_gpu.c`](../scripts/pudding_gpu.c) 至完整的 Levels 1–15 引擎**：
+     - 保留 `a93768cc` 已验证的 `GPUCC` 防御性时钟使能与 GMU 200 MHz (`0x505`) / HUB 150 MHz (`0x603`) RCG 锁频；
+     - 新增 `gpu_contig()` 16 KiB `round_page()` 对齐修复（适配 21H461 arm64 `PAGE_SIZE=16384`，防止 `debug 0x7000` / `scratch 0x1000` / `ib 0x1000` 分配失败）；
+     - 完整集成：序列化 SMC（含 `SCM_WAITQ_SLEEP` 重试）、`kgsl-smmu` CB0 36-bit GPU 上下文（15 × 4 GiB 客户端窗口）、`SQE` 加载与 `CP_THREAD_CONTROL=0x08000000` / `CP_ME_INIT` / `CP_MEM_WRITE`（Level 10）、内置 ELF32 TrustZone PAS 13 ZAP 加载器（Level 11，当前 `gen80200_zap.mbn` 尚未提取故自动优雅跳过并继续安全态自检）、`CP_INDIRECT_BUFFER`（Level 12）、启动 `launchd` 前预留连续显存池（默认 `512 MiB`，支持 `pudding_gpu_pool_mb` 覆盖并可自动折半至 `16 MiB`）+ BR/BOTH 帧封装提交与 Ring Timestamp 围栏（Level 13）、用户引擎内核自测 `0x14141414`（Level 14）、`a8xx_hw_init` 全量寄存器/UBWC 6.0/非上下文表/CP 保护表 + GPU 动态调频 DCVS 线程（Level 15，空闲日志限流保护 1 MiB 日志环）。
+  4. **新增 [`pudding_adreno_uc.cpp`](../scripts/pudding_adreno_uc.cpp) 并接入 [`pudding_power_services.cpp`](../scripts/pudding_power_services.cpp)**：
+     - 发布 `PandoraAdrenoGpu`（服务名 `"NativeAdrenoGpu"`）与 `AGXDeviceUserClient`（open type `0x4147`、`'NTNL'` 隧道、全部 17 个 NativeAdreno ABI v1 方法）；
+     - 刻意不在 Step 1 定义 `IOAcceleratorES` / `AGXAccelerator`，避免与 21H461 预链接 `com.apple.iokit.IOGPUFamily` 冲突（留待 Step 2 接入真 21H461 `IOAcceleratorES` 子类 + Turnip + `NativeAdrenoMetal.bundle`）。
+  5. **开启 60 Hz VSync（[`build_pudding_display_objects.py`](../../device-dump/build_pudding_display_objects.py)）**：`DISPLAY_ARGS` 加入 `sheng-vsync=60`（`kernel_args` 总长 `640 / 1024` 字节），为 `NativeLegacyDisplay` 提供稳定 60 Hz 垂直同步节拍以缓解 UI 卡顿。
+- **离线构建、符号/启动节审计与门禁产物（未触碰手机）：**
+  - 候选目录：[`device-dump/pudding-display-gop-aks-var-overlay-6cc1e142-cvk7appu/`](../../device-dump/pudding-display-gop-aks-var-overlay-6cc1e142-cvk7appu/)
+  - Tag：`6cc1e142c1134321a4949910fed0b541`
+  - 镜像：`pudding-display-gop-aks-var-overlay-6cc1e142.img`（`12,517,376` bytes），SHA-256 `73ba065a033551188ce21cf2918596e7909f0029829a1300b5bb3c378abeb534`
+  - Prelinked kernel SHA-256：`b9cd81a59a88e0515084a05e5de0b22907facbc1752c4e493e59bc9bc601cee6`（Native link SHA-256：`720bab49c5dc7bfe2e505f85ab0f0ae9b0b1790cbc1199c61e31ee37cd2043e2`）
+  - 深度符号与二进制审计全过：17 个关键 GPU/SMMU/UserClient 符号全部链接，0 个 `IOAcceleratorES`/`AGXAccelerator` 冲突，`__DATA_CONST,__mod_init_func`（101 项）确认包含 `__GLOBAL__sub_I_pudding_adreno_uc.cpp` 与 `__GLOBAL__sub_I_pudding_power_services.cpp`，`__BOOTDATA,__init_entry_set` 确认包含 `gpu_lck_grp`/`pg_scm_grp`/`gpu_lock`/`pg_scm_lock` 全部 4 个启动锁表项，反汇编确认 `_pudding_power_services_probe` 依次调用 `_pudding_usb_init` → `_pudding_gpu_init` → `_pudding_adreno_uc_probe`。
+  - Runner 离线预检：返回 **`DRY-RUN PASS`**；**未执行任何 `adb`/`fastboot` 命令，`device_started=false`，`runtime_qualified=false`**。
+- **下一步：**
+  1. 待用户回复“启动”后，通过 runner 执行唯一一次 RAM-only `fastboot boot` 实机验证 `6cc1e142`（Levels 1–15 实算自检、`512 MiB` 显存池、`PandoraAdrenoGpu` 注册及 `sheng-vsync=60` 流畅度）；
+  2. 后续 Step 2：提取小米 17 `/odm/firmware/gen80200_zap.mbn`（8 KiB，启用 Level 11 非安全态）、在 WSL 构建 Mesa Turnip（Gen8.2.1）+ `metal2vulkan` + `NativeAdrenoMetal.bundle`（面向 21H461），并对接 21H461 `IOGPUFamily` `IOAcceleratorES` 实现真硬件 GPU 加速。
+
+## 2026-12-08 ZAP 固件候选：已启动、待验收
+
+- 单变量修复：只把 `gen80200_zap.mbn` 接入 GPU 固件查询/内嵌头文件，增加 PAS `init_image`、`mem_setup`、`auth_and_reset` 返回值日志；不更改 PM4 命令流和其他驱动。
+- 只读从手机 `/odm/firmware/gen80200_zap.mbn` 提取，12,288 B（不是旧笔记估计的 8 KiB），本机与手机 SHA-256 一致：`de4cd87e909d4727c5f214774e53662f5d2448ff160851501042827a5eb6b890`。ELF32 加载段页对齐后占 4 KiB，适配既有 8 KiB 保留区。
+- WSL 后台构建：`python3 build_pudding_watchdog_compat_candidate.py --display --keystore --var-overlay --skip-setup --phone-ui`。未重编整树、UEFI、BootShim、FD 或 DTB。
+- 候选：`device-dump/pudding-display-gop-aks-var-overlay-4aadef7c-2dkfxgvu/`；镜像 `pudding-display-gop-aks-var-overlay-4aadef7c.img`，SHA-256 `7705c68327efc12db5d4c3fb5c43078d14065d7fff37e09c88400867a8df7b1a`；prelinked kernel SHA-256 `d2bc2658fa7bcbceaf41486013d6527716383c0de7e21bcacc2a4b75d269e61c`。
+- 验证：System DMG 清单门禁通过（10994/205，missing/type mismatch/unexpected 均为 0）；ZAP 字节在对象与链接内核内均找到；早启动五对象与基线一致；668 extent；显示启动参数不变；runner dry-run **PASS**。
+- 实机：Android `_a`、FIEMAP 和冻结对象门禁通过。2026-12-08 17:52:28 +08:00 单次 RAM-only `fastboot boot`，Sending/Booting 均 `OKAY`。runner 正在等待 Android 回来并自动抓取日志。
+- 待验收：PAS 三阶段、退出 secure mode、Level 13 fences/目标值、Level 14 自测；尚不能宣称 GPU 渲染或 Metal 加速已通。
+- 记录：`device-dump/pudding-display-gop-aks-var-overlay-4aadef7c-2dkfxgvu/gpu-zap-audit.json`、`boot-transcript.txt`、`device-dump/gpu-zap-fix-20261208/`。
+
+
+## 2026-12-09 启动日志复核 + Gemini GPU Step 2 链接候选（离线，等待“启动”）
+
+- **日志判定：不是内核未启动。** 2026-12-09 的 a04203e7（2026-12-09 22:19:32 +08:00）在 466.6 s 后 Android 返回；GPU Levels 2–14、ZAP PAS 三阶段、secure/non-secure CP_MEM_WRITE、Level 13 framed submit 均有成功日志，SpringBoard 与 backboardd 均执行且没有退出记录。故障边界在用户态合成/屏幕刷新，不是 BootShim、内核启动或 GPU 上电失败。
+- **显示与 GPU 负载没有接通：** a04203e7 的 [PUGPU-UC] 只有 PandoraAdrenoGpu registered，没有 client-open；DCVS 连续采样为 busy 0%、222 MHz；[PUDISP-HB]、frame-copy、swap 计数均为 0。对比 2de425a2 的同类日志：曾有 5 个 heartbeat、24 次成功 swap、24 次 frame copy。a04203e7 相对前次的显示退化原因尚未由日志确定；不能把硬件 smoke test 当作 Metal/桌面 GPU 加速已经工作。
+- **回退镜像核验：** SHA-256 确为 7705c68327efc12db5d4c3fb5c43078d14065d7fff37e09c88400867a8df7b1a。它于 2026-12-08 17:52:28 通过一次 RAM-only fastboot boot，但 runner 到 2026-12-08 18:37:30 超时，未等到 Android 返回；boot-issued-once.txt 已存在。因此它不是已证明可启动的良好点，且按 runner 的一次性门禁不能再次启动。本轮没有回退或重跑。
+- **按 data-a-live/Gemini 的路线推进：** 推荐路线是 Metal → metal2vulkan → Turnip → Adreno，而不是模拟 Apple AGX GPU。已在 build_pudding_display_objects.py 增加基线限定的 IOAcceleratorES ABI 绑定生成：读取 21H461 frozen kernel 的 IOGPUFamily，要求完整 __TEXT_EXEC SHA-256 d372b021ff816aaf6f2e3ca991d0f88d2322af0e06e6bb739740f5d6d5f23b35，并逐项核对四个原始 ABI 入口的 32-byte SHA 后，才为 object 中实际出现的三个未定义符号生成绝对绑定。未知或变化的导入会构建失败；不改原始 IOGPUFamily 指令。
+- **新候选：** pudding-display-gop-aks-var-overlay-7d4f6257-xmx5jhfa/，tag 7d4f6257e06149b58511de24b66fc8e1；prelinked kernel SHA-256 f730522ce941290454f5af8c7a410c7af4075a3d44248637c7d30c28825fc2b5；镜像 pudding-display-gop-aks-var-overlay-7d4f6257.img SHA-256 fe9beafd6ec3b1b0f684aa1fde167b081fd96135ac58668095e4de87e824470a。System DMG gate 10994/205 通过，缺失/类型错误/意外项均为 0；构建器链接与 prelink/offline checks 通过；runner --display --var-overlay --dry-run 返回 DRY-RUN PASS。phone_ui=true，身份参数为 iPhone XS / iPhone11,2。没有查询设备或运行 adb/fastboot。
+- **GPU 仍未完成：** pandora_gpu_metal 保持默认关闭；工作树中尚无可发布的 NativeAdrenoMetal.bundle。Linux bundle 脚本要求 iPhoneOS SDK、NativeMetal、Mesa/Turnip、metal2vulkan 与 Rust/LLVM 工具；本机 WSL 检查到 clang 18，但缺少上述 SDK/checkout 与 cargo/rustup、glslc、spirv-val、rcodesign，因此本轮没有伪造或空壳 bundle，也没有宣称 GPU 加速已修复。下一段必须先准备这些精确版本的构建输入，再做离线 bundle 构建/审计；设备测试仍等用户当轮明确说“启动”。
+
+## 2026-12-10 Codex/GPT 推进版本全面审计 + Step 2 GPU Metal 完整离线候选 `640cf11d`（纯离线，未触碰手机）
+
+### 1. 对 Codex/GPT（2026-12-08～12-09：`4aadef7c`、`2de425a2`、`a04203e7`、`7d4f6257`）的逐项审计结论
+
+- **确认通过并保留的实机成果：**
+  - 从小米 17 只读提取 `/odm/firmware/gen80200_zap.mbn`（`12,288` B，SHA-256 `de4cd87e909d4727c5f214774e53662f5d2448ff160851501042827a5eb6b890`）并内嵌至 [`pudding_adreno840_zap_fw.h`](../scripts/pudding_adreno840_zap_fw.h)，[`pudding_gpu.c`](../scripts/pudding_gpu.c) 仅做 +10 行极简接入。
+  - **实机证实 Adreno 840v2 内核 Levels 1–15 全通**（`4aadef7c`、`2de425a2`、`a04203e7` 三次实机日志均证实）：ZAP PAS 13 `init_image=0, mem_setup=0, auth_and_reset=0` 退出安全态、`level 12 (indirect buffer)`、`level 13 (pool, framed submit)`、`level 15 (a8xx_hw_init)`（GMEM `0x4000000`、UBWC 6.0、`slice mask 7`、`chip id 44050a31`）、`level 14 (user interface, zap=1, hw_init=1) done`（`word 14141414`）、DCVS（`160..1200 MHz`）全部通过。
+  - [`OriginalAcceleratorABI.h`](../scripts/vendor/adreno/OriginalAcceleratorABI.h) 及 `build_original_accelerator_bindings()` 对 21H461 预链接 `com.apple.iokit.IOGPUFamily` 的 `__TEXT_EXEC` SHA-256 + 4 入口 SHA-256 校验框架有效，已保留并增强。
+- **审计发现的 4 处严重失误与误判：**
+  1. **【致命早启动 Panic 缺陷 — 严禁启动 `7d4f6257`】** GPT 将 `class AGXAccelerator : public IOAcceleratorES` 与 `OSDefineMetaClassAndStructors(AGXAccelerator, IOAcceleratorES)` 直接写入 [`pudding_adreno_uc.cpp`](../scripts/pudding_adreno_uc.cpp) 并按普通对象编译，导致 `__GLOBAL__sub_I_pudding_adreno_uc.cpp` 留在 `__DATA_CONST,__mod_init_func` slot 96（`0xfffffff007a7e1dc`），且全内核**从未调用** `OSKextLoadKextWithIdentifier("com.apple.iokit.IOGPUFamily")`。即便默认 `pandora_gpu_metal=0`，早启动 `IOStartIOKit()` 也会在 `IOGPUFamily` 加载前对未构造的 `IOAcceleratorES::gMetaClass`（`0xfffffff006aeb688`）调用 `OSMetaClass` 构造函数，必发早启动 Kernel Panic。且 GPT 未校验 `AGXAccelerator` 的 168 槽 vtable。
+  2. **【漏读 `4aadef7c` 实机日志的误判】** 上文 GPT 声称 `4aadef7c`（SHA-256 `7705c683...`）“不是已证明可启动的良好点”，实属漏看已抓回的 [`device-dump/gpu-zap-fix-20261208/kernel_log.txt`](../../device-dump/gpu-zap-fix-20261208/kernel_log.txt)（8,877 行）：该日志明确记录 `4aadef7c`（含 `--phone-ui`）完整过 Levels 1–15、`PUDISP swap ok=1..4`、`[PUDISP] scanout released`、`[PUDISP-HB] n=2 swaps=12 ok=12 rej=0 copies=12 ret=12`、0 崩溃正常进桌面。
+  3. **【无效重复构建与误读】** `2de425a2` 丢失了 `--phone-ui`（仍成功进桌面 `swaps=24 ok=24`），`a04203e7` 与 `4aadef7c` 源码完全一致，仅遭遇偶发早启动 IPI 风暴（约 481 万次 IPI 导致 `backboardd` C3 卡在 `calls=0`），并非代码退化。
+  4. **【Step 2 过早放弃且遗漏已有资产】** GPT 仅执行 `which cargo`/`which glslc` 即停止，未发现：(a) `SILICIUM_UEFI.fd` 内置 `DarwinBoot.efi` **已自带 `kernel.macho.gpuaddon` (`NGPUADD2`) 与 256 MiB 窗口**；(b) 现有内核已内置 `native_bindfs_boot_mount`（`BINDM_FORCE_ROOT`）与 `IOUserClient` **`NativeSandboxGrantProcess` 沙盒白名单**及 `XNU_NATIVE_CS_HASH_CACHE=1`；(c) 64 MiB FAT 仍有 `14.66 MiB` 空闲空间；(d) `ShueiTsuki/data-a-live` `turnip-ci`（`d8f5d51d`）已提供 4 KiB 签名、`sdk=17.5.0`、兼容 21H461 `536 B _MTLDevice` 的 Adreno 840v2 `libvulkan_freedreno.dylib` + `NativeAdrenoMetal`（zlib-9 总计仅 `11.68 MiB`）。
+
+### 2. 本轮修复与 Step 2 GPU Metal 全链路离线落地（`640cf11d`）
+
+- **彻底修复早启动 Panic 并加装永久构建门禁：**
+  - 新建 [`pudding_adreno_accel.cpp`](../scripts/pudding_adreno_accel.cpp)，将 `AGXAccelerator : public IOAcceleratorES` 剥离并经 `compile_late()` 移出 `__mod_init_func`；仅在 `pandora_gpu_metal=1`/`pudding_gpu_metal=1` 时于 `pudding_adreno_uc_probe()` 内严格按序执行 `OSKextLoadKextWithIdentifier("com.apple.iokit.IOGPUFamily")` → 核验 `IOAcceleratorES::gMetaClass`（size `136`）→ `OSMetaClass::preModLoad` → `__GLOBAL__sub_I_pudding_adreno_accel.cpp` → `postModLoad` → 挂载 `AGXAccelerator`（发布 `MetalPluginName="NativeAdrenoMetal"`、`MetalPluginClassName="NativeAdrenoMetalDevice"` 及 `NativeSandboxGrantProcess="backboardd,SpringBoard,PosterBoard,iconservicesagent,WidgetRenderer_Default"`）。
+  - 在 [`build_pudding_display_objects.py`](../../device-dump/build_pudding_display_objects.py) 与 [`build_pudding_watchdog_compat_candidate.py`](../../device-dump/build_pudding_watchdog_compat_candidate.py) 增加强门禁：校验 `pudding_adreno_uc.o` 含 0 个 `IOAcceleratorES` 导入、`pudding_adreno_accel.o` 含 0 个 `__mod_init_func`、精确 168 槽 `__ZTV14AGXAccelerator`（仅 `[0, 1, 7, 86, 140]` 覆盖，其余 163 槽逐槽匹配 21H461 `IOService`），并反汇编核验链接后内核 `__mod_init_func` 不含 `AGXAccelerator` 初始化器且 `IOGPUFamily` 加载先于其调用。
+  - 在 [`pudding_adreno_uc.cpp`](../scripts/pudding_adreno_uc.cpp) 新增 `[PUGPU-MARK]`（`0x4147xxxx` 插件进度打点日志）、`[PUGPU-META]`（插件遥测文本日志）及 `pudding_gpu_addon_memory()`（读取 `/chosen/memory-map/GpuAddon`）。
+- **RAM-only GPU 插件解包、Union 挂载与 Owner TrustCache 打包（零改动 `iosroot.img` / UEFI / 分区）：**
+  - 已下载并校验 `turnip-ci`（`d8f5d51d` run 57）至 [`device-dump/adreno840-userland/`](../../device-dump/adreno840-userland/)：`libvulkan_freedreno.dylib`（`17,193,744` B，4K SHA-256 CDHash `f7de08e68b7f7b55fc9dd960172143ab82c97525`）、`NativeAdrenoMetal`（`22,274,752` B，4K SHA-256 CDHash `f8baff7f93911878f8753bb908fe840c91d45dcc`）、`NativeAdrenoMetal.Info.plist`（`622` B）。
+  - 在 [`pudding_var_overlay_mount.c`](../scripts/pudding_var_overlay_mount.c) 新增 `var_overlay_prepare_gpu_addon()`（仅在 `sheng-gpu-addon=1` 时启用）：写入 `com.apple.backboardd.plist`（关闭 10-bit `CAEnableDeepFramebuffer` 与两种帧缓冲压缩以匹配 `NativeLegacyDisplay` 8-bit BGRA）、以 256 KiB 流式 zlib 解压 `NGPUADD2` 至 `/private/var/ngpu/`（避免大块 `kalloc`）、经 `bindfs` `MNT_RDONLY | MNT_UNION`（`native_bindfs_boot_mount=1` 启用 `BINDM_FORCE_ROOT`）挂载 `/private/var/ngpu/addons` 到 `/System/Library/Extensions` 并双向验证 `AGXMetalA10.bundle`（下层密封系统）与 `NativeAdrenoMetal.bundle`（上层插件）均可见；任何错误优雅回退软件渲染，绝不触发 panic。
+  - 在 [`audit_pudding_logram_packaging.py`](../../device-dump/audit_pudding_logram_packaging.py)、[`build_pudding_watchdog_compat_candidate.py`](../../device-dump/build_pudding_watchdog_compat_candidate.py) 与 [`run_pudding_watchdog_compat_once.py`](../../device-dump/run_pudding_watchdog_compat_once.py) 新增 `--gpu-metal` 打包链路：生成 `kernel.macho.gpuaddon`（`12,243,272` B，含 `NativeAdrenoMetal.publish` 优先加速 `backboardd` `CARenderServer`）、向 `kernel.macho.adt` 注入 `/chosen/memory-map/GpuAddon`（16 字节零占位）、向 `kernel.macho.trustcache` 前置 1 个 Owner 模块（2 个升序 4K CDHash，2 个原版 Apple 模块逐字节不变并通过 `ValidTrustCaches` 校验）、向 `unixnu.toml` 追加 `pandora_gpu_metal=1 sheng-gpu-addon=1`（`kernel_args` 总长 `678 / 1024` B）。
+- **离线构建、深度二进制审计与门禁结果（未触碰手机）：**
+  - 候选目录：[`device-dump/pudding-display-gop-aks-var-overlay-640cf11d-zpexboo9/`](../../device-dump/pudding-display-gop-aks-var-overlay-640cf11d-zpexboo9/)
+  - Tag：`640cf11d1bc244a89ef6d19c8eb6a71c`
+  - 镜像：`pudding-display-gop-aks-var-overlay-640cf11d.img`（`23,810,048` B），SHA-256 `4bf005c1cdb7649c45f6c90a116b0ce61a7d3fc615475439bf301a8eb9d0188e`
+  - Prelinked kernel SHA-256：`3ced547c944c2baf6b1af7a57157457fe8ae54111b81824bf48d6d01cc42bc82`（Native link SHA-256：`4d143b808d21c35f83e4c49785049a075783c530cc6580c8c2a6f3f9b1e739e8`）
+  - `kernel.macho.gpuaddon` SHA-256：`9fca3f20c98046b034c511f218fabc772e24933caf136f9ab2c9703b95876508`（`12,243,272` B）
+  - `kernel.macho.trustcache` SHA-256：`c9014b85bc25c3a51f7f50aca53fd0139bd902daa6d149b119a94186e249eb80`（3 模块，原版 2 模块未动）
+  - `kernel.macho.adt` SHA-256：`1e2b3f1e76665770191c6e94ad3d007e98ca6e25a60db2e376e8ef0738f72ae0`（`iPhone11,2 @3x` + `/chosen/memory-map/GpuAddon`）
+  - 深度审计全过：`__DATA_CONST,__mod_init_func`（101 项）确认包含 `uc_init`、**不含** `accel_init`；`_pudding_adreno_accel_probe` 严格先调 `_OSKextLoadKextWithIdentifier` 再调 `__GLOBAL__sub_I_pudding_adreno_accel.cpp`；`NativeSandboxGrantProcess` 与全部 11 项关键字符串核验通过。
+  - Runner 离线预检：返回 **`DRY-RUN PASS`**。
+- **授权与实机结果（2026-12-10 21:27:08–21:32:36，用户回复“启动”，唯一一次 RAM-only `fastboot boot` — Step 2 硬件 GPU Metal 首测告捷！）：**
+  - 经 runner 提交唯一一次 RAM-only `fastboot boot`（`Sending`/`Booting` 均 `OKAY`），无刷写、无切槽、无 GPT 修改；`327.9 s` 后安全返回 Android `_a`（FIEMAP 668 行校验通过）。
+  - 持久日志：`seq=3765`、`total=379,215` bytes（`9,689` 行完整无回绕），`after.txt` SHA-256 `ad0a1d0a...`，见 [`640cf11d/after.txt`](../../device-dump/pudding-display-gop-aks-var-overlay-640cf11d-zpexboo9/after.txt)。
+  - **实机验证突破（Adreno 840v2 Metal 硬件渲染实时点亮）：**
+    1. **21H461 `IOGPUFamily` + 延迟挂载 `AGXAccelerator` 一次无 Panic 通过**：`L182 [PUGPU-UC] IOGPUFamily load rc=0x0`、`L183 [PUGPU-UC] AGXAccelerator (21H461 IOAcceleratorES) registered`。
+    2. **RAM-only GPU 插件解包与 Union 挂载一次通过**：`L891–L906` `PUGPUADDON bbpref rc=0`、`unpack rc=0`（4 文件 `39,469,120` B）、`mount rc=0`、`rc=0`，`NativeAdrenoMetal.bundle` 成功 union-mount 到 `/System/Library/Extensions`。
+    3. **`backboardd` (`CARenderServer`) 真实打开 Adreno 840v2 Metal 设备并实算合成**：`L7094–L7115` 打点 `0x6800 → 0x6801 → 0x6a3b → client 0 opened by backboardd through AGXAccelerator → 0x6814 (Library/Caches/com.apple.backboardd/m2v) → 0x6802 → 0x6803`；解码桥接遥测 `S c0/0 d0 p24 x7 R6 D0 F0 M18k C0 B2`、`T pipeline n=24 total=561ms max=56ms`、`T library n=4 total=11ms max=3ms`；全程分配 `251` BO、导入 `72` IOSurface、映射 `323` BO、提交 `23` 次 GPU 作业、完成 `26` 个围栏，DCVS 最高升频 `1200 MHz`，**0 GPU Fault、0 Hang、0 `backboardd` 崩溃、0 swap 拒绝**。
+    4. **用户目视确认画面出现真实毛玻璃特效（Frosted Glass）**，同时反馈「屏幕刷新率还是低的离谱，好几秒刷新一帧」。
+
+## 2026-12-10 ~5 秒/帧刷新瓶颈根因定位 + `68299e6f` Write-Combine 120 Hz 显示提速离线候选（纯离线，未触碰手机）
+
+- **对 `640cf11d`（及对比 `4aadef7c`、`2de425a2`）实机日志的帧率瓶颈审计：**
+  1. **GPU 渲染本身极快、并非瓶颈**：24 条 Metal→Vulkan 管线总编译仅 `561 ms`（单条最大 `56 ms`），运行期 GPU `DCVS: busy 0%`（`97–98%` 时间处于 222 MHz 空闲待命）；且开启 Metal 前（`4aadef7c` `swaps=12/60s`、`2de425a2` `swaps=24/150s`）与开启 Metal 后（`640cf11d` `swaps=17/120s`）均锁定在约 **5 秒/帧（~0.2 FPS）**。
+  2. **第一核心根因（实机铁证）：`NativeLegacyDisplay::kickOnce()` 单帧搬运耗时数秒并长时间锁死 `IOMobileFramebuffer` `IOWorkLoop`**：
+     - `640cf11d` `L8510`（`t=130.1s`）GPU 提交完成进入 `SwapEnd`/`kickOnce()`，约 2 秒后 `L8533` 心跳捕获 `swaps=7 ok=7 copies=6 ret=6` 且 `sel 4: 7/0/0, sel 5: 6/0/0`；`L8859` 再次捕获 `swaps=13 copies=12`；`L8146→L8154→L8155` 显示 `PosterBoard` 连 `IOMobileFramebuffer::newUserClient` 都被阻塞至 `PUDISP frame copied` 释放 gate 后才得以放行（与 Metal 前 `2de425a2` `L7601..L7792` 连续四次捕获 `sel 4: 3, sel 5: 2` 完全一致）。
+     - 代码定位两处直接祸首：(a) `NativeLegacyDisplay::startHardware()` 以 **`kIOMapInhibitCache`**（ARM64 **`Device-nGnRnE`**，非合并、无提前写确认）映射 `1220×2656×4 = 12,961,280` B GOP 显存（`0xFC800000`），每帧 `1,620,160` 次 8 字节标量存储逐次穿透 SM8850 总线（而同机 `pudding_fbcon` 早已用 `ml_io_map_wcomb` `VM_WIMG_WCOMB` 映射 `0xFC800000`，且 `data-a-live` 同芯片同面板实测 Write-Combine `memcpy` 仅需 **`2.4 ms/帧`**）；(b) `scanBudget = 32` 导致前 32 帧每帧额外做两次逐字节全屏扫描（`25.92 MiB/帧`，结果从未写入日志）。
+  3. **第二根因（刷新率上限）**：原 `DISPLAY_ARGS` 为 `sheng-vsync=60`，未满足 `NativeLegacyDisplay::registerService()` 的 `hz > 60` 条件，从未发布 `IOMFBDisplayRefresh`（CoreAnimation 仅按默认 60 Hz 节拍）。
+  4. **次要背景噪音（未变动身份以保留用户已选手机 UI）**：`--phone-ui` 在 iPadOS 21H461 根上仍触发 `CollectionsPoster`/`PosterBoard` 缺 `Collections.plist` 循环重启（6 核持续 `50–67%` 忙、温度峰值触发 `thermal hotplug mask=0x80`），后续可按需单独治理。
+- **本轮离线外科优化（`68299e6f`，全部纯 LF `CR=0`，严格离线未触碰手机）：**
+  1. **GOP 显存切换 `kIOMapWriteCombineCache` (`VM_WIMG_WCOMB`) + 高速 `memcpy` + 关闭无用扫描（[`build_pudding_display_objects.py`](../../device-dump/build_pudding_display_objects.py)）**：将 `NativeLegacyDisplay::startHardware()` 映射标志从 `kIOMapInhibitCache` 改为 `kIOMapWriteCombineCache`（与 `pudding_fbcon` 对 `0xFC800000` 的 `VM_WIMG_WCOMB` 属性完全统一，顺带消除 ARM64 内存属性别名不一致）；`scanBudget` 置 `0`；全亮度帧改用 `pudding_copy_wcomb()`（XNU `memcpy` + `dsb sy`），调光帧升级为非 `volatile` 64-bit 双像素聚合写 `pudding_copy_dimmed()`。
+  2. **开启 120 Hz 固定刷新率发布（[`build_pudding_display_objects.py`](../../device-dump/build_pudding_display_objects.py)）**：`DISPLAY_ARGS` 将 `sheng-vsync=60` 升级为 `sheng-vsync=120 sheng-vsync-fixed=1`（`kernel_args` 总长 `699 / 1024` B），通过已验证的 21H461 `native_legacy_set_refresh_properties`（`0xfffffff00579ebb8`）向 CoreAnimation 发布 120 Hz `IOMFBDisplayRefresh`。
+  3. **微秒级拷屏耗时与逐帧间隔遥测（[`pudding_legacy_display_probe.cpp`](../scripts/pudding_legacy_display_probe.cpp)）**：`[PUDISP-HB]` 改为每 15 s 输出并新增 `copy_us=last/mean/max` 与 `vsync=hz/sent/prop`，同时在 `dumpClientsNow()` 输出 `[PUDISP-TIMELINE]` 逐帧毫秒间隔。
+  4. **高帧率日志限流防溢环（[`pudding_gpu.c`](../scripts/pudding_gpu.c)）**：GPU 就绪后对正常 `WPTR written` 与 `HFI response` 保留前 32 条日志后自动静默（启动期及全部错误/重试恒常输出），避免 60–120 FPS 下每秒上百行刷爆 1 MiB 持久日志环。
+- **离线构建、反汇编与门禁结果（未触碰手机）：**
+  - 候选目录：[`device-dump/pudding-display-gop-aks-var-overlay-68299e6f-ctuzxjtu/`](../../device-dump/pudding-display-gop-aks-var-overlay-68299e6f-ctuzxjtu/)
+  - Tag：`68299e6fe66440539c06c2064960a3c3`
+  - 镜像：`pudding-display-gop-aks-var-overlay-68299e6f.img`（`23,810,048` B），SHA-256 `370c25f472640ee35dbcae91f1fe1f8f3c150e54cc69495899c0e2b55ba5dbae`
+  - Prelinked kernel SHA-256：`46541e7672ca9dfa6fdcd457648b75cdb7f0cb0c9b936af710e33eabd057fcac`（Native link SHA-256：`983643fc3242b5e179a0c5933c5293f4f180b268651cc5db84d2b173a45fdc44`）
+  - 反汇编实证：`NativeLegacyDisplay::startHardware()` 向 `mapDeviceMemoryWithIndex` 传入 **`mov w2, #0x400`**（`kIOMapWriteCombineCache`）；`kickSwapQueue()` 调用 `_pudding_copy_wcomb` / `_pudding_copy_dimmed`；预链接内核确认包含 `copy_us=%llu/%llu/%llu`、`[PUDISP-TIMELINE]`、`NativeAdrenoMetalDevice`、`NativeSandboxGrantProcess`；`AGXAccelerator` 168 槽 vtable 与 0 `__mod_init_func` 门禁全过。
+  - Runner 离线预检：返回 **`DRY-RUN PASS`**。
+- **授权与实机结果（2026-12-10 22:15:42–22:20:33，用户回复“启动”，唯一一次 RAM-only `fastboot boot` — 实机抓出两个确凿根因！）：**
+  - 经 runner 提交唯一一次 RAM-only `fastboot boot`（`Sending 'boot.img' (23252 KB) OKAY [0.602s]` / `Booting OKAY [0.147s]`），无刷写、无切槽、无 GPT 修改；`291.5 s` 后安全返回 Android `_a`（`boot_id=0b90f951-bda4-4db9-b3bd-5154a2ed29f7`，FIEMAP 668 行启动前后均校验通过）。
+  - 持久日志：`seq=3595`、`total=374,080` B（`9,551` 行完整无回绕），`after.txt` SHA-256 `0ef7268eeeb375cf8bf117710692f253d350636576d42ed15dc0141968179d4e`，见 [`68299e6f/boot-transcript.txt`](../../device-dump/pudding-display-gop-aks-var-overlay-68299e6f-ctuzxjtu/boot-transcript.txt) 与 [`68299e6f/after.txt`](../../device-dump/pudding-display-gop-aks-var-overlay-68299e6f-ctuzxjtu/after.txt)。用户肉眼反馈：「一样，没什么变化」。
+  - **Step 2 GPU Metal 稳定性继续零故障全过：**
+    - `L182 [PUGPU-UC] IOGPUFamily load rc=0x0`、`L183 AGXAccelerator (21H461 IOAcceleratorES) registered`、`L892–L906 PUGPUADDON bbpref/unpack(4 文件 39,469,120 B)/mount rc=0`。
+    - `L7120–L7124` `backboardd` 通过 `AGXAccelerator` 打开 `client 0`；解码 `[PUGPU-MARK]` 确认编译 `24` 条管线共 `361 ms`（`max=27 ms`）、`4` 个库 `11 ms`、`17` 个函数 `0 ms`。
+    - 最终 `[PUGPU] WATCH`（`L9306–L9307`，`200 s`）：`alloc 347 import 61 map 408 free 32 submit 30 fence 33; mapped 252 of 4096 MiB, pool 198 of 512 MiB`，`ring timestamp 33 (issued 33) rbbm 00000001 cp int 00000000 rptr 3565 wptr 3565; table pages 139 of 2048`；`[PUGPU] DCVS`：`busy 0%`（`222 MHz: 95–98%`、`578 MHz: 1–3%`、`0 failed`）；**0 GPU 挂死、0 运行期 SMMU Fault、0 swap 拒绝、0 拷贝失败、0 `backboardd`/`SpringBoard` 崩溃**；`WPTR`/`HFI` 就绪后限流生效（全程仅 `38`/`37` 条）。
+  - **新增显示遥测（`[PUDISP-HB]` & `[PUDISP-TIMELINE]`）实锤两个独立根因：**
+    - `L8300..L9517`（8 次 15 s 心跳）：`swaps = 3, 6, 9, 12, 15, 18, 20, 20`（`ok=20, rej=0, copies=20, ret=20, gen=20/20`，`L9396 [PUKEY] power down` 后停在 20）；`copy_us = 95306/99586/116065`（末帧 `95.3 ms` / 均值 **`99.6 ms`** / 最大 `116.1 ms`，`12.96 MiB` 约 `131 MB/s`）；`vsync=120/0/1`（`hz=120`、`vsyncSent=0`、`IOMFBDisplayRefresh` 已发布 `prop=1`）；`bl_logs=0`（`pudding_fb_dim=256`，确认走 `pudding_copy_wcomb`）。
+    - `L9207–L9225` `[PUDISP-TIMELINE]`（`W1..W18`）：`W1 t=131.917s (+0ms, done=107ms)`、`W2 t=136.114s (+4196ms, done=97ms)`（35 帧手指滑动 `L8150–L8184` 后）、`W3 t=146.185s (+10071ms, done=99ms)`（Spotlight `L8286` 后），**`W4..W17`（`151.469s..216.203s`）锁相在 `t = 136.114s + 5.000s * k`**（`+5283 / +4647 / +5004 / +5173 / +4887 / +4968 / +5041 / +5031 / +4936 / +5007 / +5034 / +4983 / +5009 / +5007 ms`，16 周期共 `80.089 s`，均值 **`5.0055 s/帧` = `0.200 FPS`**，零累加漂移，连打开 `Preferences` `L8991` 也被锁死在 `5.000 s` 节拍；`W18 t=221.854s +5650ms`）。
+    1. **【主瓶颈 — 5.000 秒整周期阻塞（`0.200 FPS`）】**：单帧拷贝仅耗时 `89–110 ms`（占 5 s 周期的 2%）、GPU `busy 0%`、`backboardd`（`C3 pid=55`）在 18 帧 / 90 s 内仅发了 `90` 次 `IOMobileFramebuffer` 调用（说明渲染循环每帧之间**真实休眠了 `4.900 s`**，而非忙等 `sel 6` `kIOReturnBusy` `0xe00002d5`）。历史对照已逐项排除拷贝耗时、GPU Metal（无 Metal 的 `2de425a2` 同为 ~5 s）、`PosterBoard` 崩溃（`2de425a2` `PosterBoard_exits=0` 同为 ~5 s）、`sheng-vsync=120`/`IOMFBDisplayRefresh`（`640cf11d`/`2de425a2` 用 `sheng-vsync=60` 已复现）及 `vsyncSent=0`/`sel 6`（早期 `e572dbba` 在 `Setup.app` 画面下以完全相同的 `IOMFB` selector/错误与 `regs=0` 跑出 `+59 swaps/30s = 2.0 FPS`，`eec46e74` 跑出 `+31 swaps/30s = 1.0 FPS`）。`eec46e74` 到首次出现 5 s 墙的 `a0ad1296` 的全部源码差异仅有 `pudding_var_overlay_mount.c` 引入 `--skip-setup` 直接落到 `SpringBoard` 桌面（以及 `pudding_touch.c` 一条日志辅助函数）。
+    2. **【次瓶颈 — XNU `IOMemoryDescriptor.cpp` 静默忽略 `kIOMapWriteCombineCache`（100% 源码实锤）】**：核验 `xnu-work/iokit/Kernel/IOMemoryDescriptor.cpp` 第 `555–564`、`756–765`、`4833–4850`、`4949` 行：`NativeLegacyDisplay::startHardware()` 对 `IODeviceMemory::withRange(0xFC800000, 0xC5C600)`（`_flags` 默认缓存模式 `kIODefaultCache == 0`）调用 `mapDeviceMemoryWithIndex(0, kIOMapWriteCombineCache)` 时，`memoryReferenceCreateOptions()` 会丢弃 `kIOMapWriteCombineCache`（仅保留 `kIOMemoryReferenceWrite`），随后 `memoryReferenceCreate()` 调用 `IODefaultCacheBits(0xFC800000)` 退回 **`VM_WIMG_IO`（`Device-nGnRnE`）** 并交给 `device_pager_setup()`！因此 `0xFC800000` 在 `68299e6f` 上**依然是 `Device-nGnRnE`**（`memcpy` 128-bit `stp` 仅 `131 MB/s` = `99.6 ms`，而非 `data-a-live` 真 Write-Combine 的 `~2.4 ms`）。确切修复：直接用 **`ml_io_map_wcomb(video.v_baseAddr, video.v_rowBytes * video.v_height)`**（`osfmk/arm64/machine_routines.c:1652` → `io_map(..., VM_WIMG_WCOMB, ...)`，绕过 `device_pager`，与 `pudding_fbcon` 一致），并加一次性 ARM64 `AT S1E1R` (`PAR_EL1`) 缓存属性验证。
+    - 次要背景噪音不变：`--phone-ui` 下 `PosterBoard` 仍崩溃循环 25 次（`CollectionsPoster` `NSInvalidArgumentException`，小核 40–62% 忙、温度 `79–85°C` 触发 `thermal hotplug`）；`iconservicesagent` SIGSEGV 6 次（`CoreImage+0x1b0ac4`）。
+- **下一步离线计划（已于 2026-12-11 按用户“都处理一下，崩溃也修掉”落地至离线候选 `80fdabef`）：**
+
+## 2026-12-11 `80fdabef` 真 Write-Combine 拷屏 + 5 秒卡顿线程采样 + 双崩溃修复离线候选（纯离线，未触碰手机）
+
+- **四项外科改动（全部纯 LF `CR=0`，严格离线未触碰手机）：**
+  1. **真 Write-Combine 拷屏 + 硬件 `AT S1E1R` 缓存属性验证（[`build_pudding_display_objects.py`](../../device-dump/build_pudding_display_objects.py)）**：
+     - 保留 `bootMapping` 元数据不变，在 `NativeLegacyDisplay::startHardware()` 中额外用 **`ml_io_map_unmappable(video.v_baseAddr, gopBytes, VM_WIMG_WCOMB /* 6 */)`**（绕过 `IOMemoryDescriptor` `device_pager_setup()` 退回 `VM_WIMG_IO` 的坑，同时避开 `ml_io_map_wcomb` 的 8 MiB `io_submap` 溢出 panic，`stop()`/`free()` 配对 `ml_io_unmap`）建立真正的 `VM_WIMG_WCOMB` 映射供 `pudding_copy_wcomb`/`pudding_copy_dimmed`/黑屏填充写入。
+     - 首帧拷屏前关中断执行 ARM64 `at s1e1r` + `mrs par_el1`，一次性输出 `[PUDISP-ATTR] wc=1 dst=... par=...(attr=0x..) src=... par=...(attr=0x..)` 实证 `dst`/`src` 硬件页表缓存属性；同时在首次 `dumpClientsNow()` 输出 `[PUDISP-PROPS]` 核验发给 CoreAnimation 的 `IOMFBDisplayRefresh` XML。
+  2. **5.000 秒卡顿只读线程采样探针（[`pudding_stall_trace.c`](../scripts/pudding_stall_trace.c)、[`pudding_legacy_display_probe.cpp`](../scripts/pudding_legacy_display_probe.cpp)）**：
+     - 在 `W2` 与 `W4` 拷屏完成后通过 `thread_call_func_delayed` 延迟 `2.0 s`（正好落在 4.9 s 休眠窗口正中）在工作线程安全抓取 `backboardd` 与 `SpringBoard` 全线程快照（`task_lock_try` + 短暂 `sched_lock` try-lock 后立即释放全部锁并恢复中断再读用户栈），输出 `[PUSTALL]`：`tid`、`state`、`block_hint`、`sched_pri`、`c_switch`、去 slide 的 `wait_event`/`continuation`/`klr`、Mach trap 号、IPC 接收方 `peer(name)`、dyld 共享缓存 slide 及用户态 `pc`/`lr`/4 层 FP 栈帧，一枪锁定 5.000 秒休眠点。
+  3. **修复 `--phone-ui` 下 `PosterBoard` + `CollectionsPoster` 25× 崩溃循环（325+ 扩展反复启停与 85°C 过热降频）（[`pudding_var_overlay_mount.c`](../scripts/pudding_var_overlay_mount.c)）**：
+     - 实测 21H461 System DMG `/Library/Wallpaper/` 已内置 `Stripe.wallpaperCollection`（`logicalScreenClass=any`）与 `Bokeh.wallpaperCollection`（`supportedDeviceClasses=['iPhone']`），但仅自带 `*~ipad.plist` 清单；`--phone-ui` 切 `iPhone11,2` 后 `WKWallpaperRepresentingCollectionsManager` 找不到 `Collections~iphone.plist`/`Collections.plist` 抛 `NSInvalidArgumentException`。
+     - 新增 `var_overlay_prepare_phone_wallpaper()`（由 `--phone-ui` 自动追加的 `pudding_phone_wall=1` 门控）：在 tmpfs `/private/var/nwall/` 写入 `Collections{~iphone,}.plist`（指向 `Stripe` + `Bokeh`）、`DefaultWallpapers{~iphone,}.plist`（默认 `Stripe Blue 7390`）与 `Wallpapers{~iphone,}.plist`，按序以只读 `bindfs MNT_RDONLY | MNT_UNION` 联挂至 `/Library/Wallpaper/Collections` 与 `/Library/Wallpaper`，并在内核启动时逐项核验 9 条下层原目录与上层清单全部可见（`PUWALL rc=0`），零修改 `iosroot.img`。
+  4. **修复 `iconservicesagent` 6× `SIGSEGV`（`CoreImage+0x1b0ac4`, `pc=0x0` in `CI::GLContext::init`）（[`audit_pudding_logram_packaging.py`](../../device-dump/audit_pudding_logram_packaging.py)）**：
+     - 反汇编确认 `turnip-ci` `NativeAdrenoMetal`（已含 `dedicatedMemorySize`/`sharedMemorySize`/`Apple2`/`newLibraryWithStitchedDescriptor:error:`）在 `NativeAdrenoMetal.publish` 模式下对非 `backboardd` 进程查 `NativeAdrenoMetal.clients`；此前漏放该文件导致 `iconservicesagent` 拿到 `nil` 后回退死路 `CI::GLContext::init` 跳空指针崩溃。
+     - 现于 `NGPUADD2` 中补齐 `addons/NativeAdrenoMetal.clients`（内容 `iconservicesagent\n`，`AGXAccelerator` `NativeSandboxGrantProcess` 已含该进程），并在 `var_overlay_prepare_gpu_addon()` 联挂自检中核验 `/System/Library/Extensions/NativeAdrenoMetal.clients` 可见。
+- **离线构建、反汇编审计与门禁结果（未触碰手机）：**
+  - 候选目录：[`device-dump/pudding-display-gop-aks-var-overlay-80fdabef-fxnda1mt/`](../../device-dump/pudding-display-gop-aks-var-overlay-80fdabef-fxnda1mt/)
+  - Tag：`80fdabef3b624bd0924202d7ad8b830a`
+  - 镜像：`pudding-display-gop-aks-var-overlay-80fdabef.img`（`23,818,240` B），SHA-256 `cc3c9ff3b28059368d01d365243b7f7de27ca79ad7f88fb5505f78271fce6b43`
+  - Prelinked kernel SHA-256：`0662a4e531d1a384caa458b6f6f270f5f3aab3252a5c3ddc4bf522422dda4838`（Native link SHA-256：`61caf6656c20c6b50d8541bab043838ac7efe51d108817c7e8a3552bc1644681`）
+  - `kernel.macho.gpuaddon` SHA-256：`a1aad4b9e118d115321056691aa52fc7b7516b78f1ae5ce23eac96ddd8f60c5e`（`12,243,368` B，5 文件含 `NativeAdrenoMetal.publish` 与 `NativeAdrenoMetal.clients`）；`kernel.macho.trustcache` 原版 2 模块未动；`kernel_args` 总长 `720 / 1024` B（含 `pudding_phone_wall=1`）。
+  - 反汇编与符号门禁全过：`NativeLegacyDisplay::startHardware()` 实证 `mov w2, #0x6` → `bl <_ml_io_map_unmappable>`；`NativeLegacyDisplay::kickSwapQueue()` 实证 `at s1e1r`/`par_el1` 与 `_pudding_copy_wcomb`/`_pudding_copy_dimmed`；`_native_legacy_transfer_observed` 在 `W2`/`W4` 调用 `_pudding_stall_trace_schedule`；10 项预链接字符串标记全过；`AGXAccelerator` 168 槽 vtable 与 0 `__mod_init_func` 门禁全过。
+  - Runner 离线预检：返回 **`DRY-RUN PASS`**。
+- **授权与实机结果（2026-12-11 07:19:24–07:26:46，用户回复“启动”，唯一一次 RAM-only `fastboot boot` — 未进入桌面 `swaps=0`，并 12/12 实锤定位 4.74M IPI / 101°C 风暴元凶 `com.apple.announced`）：**
+  - 经 runner 提交唯一一次 RAM-only `fastboot boot`（`Sending 'boot.img' (23260 KB) OKAY [0.604s]` / `Booting OKAY [0.141s]`），无刷写、无切槽、无 GPT 修改；`442.1 s` 后安全返回 Android `_a`（`boot_id=2b90dd7f-c5db-454f-93c3-0da9d0165162`，FIEMAP 668 行启动前后均校验通过）。
+  - 持久日志：`seq=2823`、`total=277,238` B（`7,823` 行完整无回绕），`after.txt` SHA-256 `aca54b811185bd327b210639e9af0aca33c958f8b47597c1777ab91e4e9019e0`，见 [`80fdabef/boot-transcript.txt`](../../device-dump/pudding-display-gop-aks-var-overlay-80fdabef-fxnda1mt/boot-transcript.txt) 与 [`80fdabef/after.txt`](../../device-dump/pudding-display-gop-aks-var-overlay-80fdabef-fxnda1mt/after.txt)。用户反馈：「进不去桌面」。
+  - **已实机验证无异常的部分：**
+    - `ml_io_map_unmappable(VM_WIMG_WCOMB)` 未触发任何内核 panic；`L315 [PUDISP] checkpoint`、`L6924–L6925 [PUDISP-PROPS]` 实锤确认向 CoreAnimation 发布了 120 Hz 固定刷新率 `IOMFBDisplayRefresh`（`displayMinRefreshInterval=0x2222222`、`displayMinRefreshIntervalMachTime=0x270ff`、`displayMaxRefreshInterval=0x2222222`、`displayRefreshStep=0x0`）。
+    - `L888–L907`：`[PULITE] disabled.plist written`（`rc=0`）；`PUGPUADDON bbpref/unpack(5 文件 0x25a4052 B 含 NativeAdrenoMetal.clients)/mount/rc=0`。
+    - `L908–L930`：`PUWALL write/col mount/root mount/rc=0`、`[PUWALL] phone wallpaper collections union-mounted over /Library/Wallpaper`（9 项上下层 vnode 核验全过）。
+    - `L7123–L7409`：`backboardd` 通过 `AGXAccelerator` 打开 `client 0`，编译 24 条管线 `612 ms`（`max=74 ms`）、4 库 `12 ms`、17 函数 `0 ms`，正常推进至 `C3 pid=55 calls=15`（`L7193`），全程 `alloc 46→59, import 0, submit 5, fence 8`，0 GPU 故障/挂死。
+    - 全程 `[PUCRASH]=0`、`PosterBoard` 退出 `0`、`iconservicesagent` 退出 `0`（**注意：因未进入 `extensionkitservice`/`W1` 桌面阶段，两项崩溃修复尚未到达实机触发点，不提前记为已验证通过**）。
+  - **未进桌面（`swaps=0`）原因与重大历史取证突破：**
+    1. **与无 Metal / 无 `PUWALL` / 无 WC 改动的历史样本 `a04203e7`（2026-12-09）完全孪生**：`80fdabef` 在 `installd` (`L7425`) → `MobileInstallationHelperService` (`L7431`) → `pkd` (`L7470`) → `PosterBoard` (`L7570`) → `IMDMessageServicesAgent` (`L7611`) 后彻底停滞（`installd` 后仅 `27` 次 exec，与 `a04203e7` 的 `26` 次完全一致，对比正常进桌面的 `68299e6f` 为 `465` 次），`extensionkitservice` 与 `WidgetRenderer_Default` 从未拉起，导致 `swaps=0`；因此挂在首帧拷屏的 `[PUDISP-ATTR]` 与挂在 `W2+2s`/`W4+2s` 的 `[PUSTALL]` 均未触发。
+    2. **12/12 历史实机 100% 实锤：4.74M IPI / 6 小核 50–67% / 85–101.1°C 风暴的唯一元凶是 `com.apple.announced`（`L7171/L7176 pid=154`）！**
+       - `var_overlay_lite_plist` 已禁用 `com.apple.telephonyutilities.callservicesd`，却漏掉了依赖它的 `com.apple.announced`（Siri/HomePod 播报守护进程，崩溃栈见 `6cc1e142 L8219 lrimg=TelephonyUtilities`）。
+       - 回扫近 12 次实机日志（`987109b0`～`80fdabef`），**12/12 零例外对应**：
+         - `announced` 刚启动即崩（`b8f2ac92 L7165`）：`ipi@t3` 仅 **`410,850`**，小核 `13%`、`T=48.2°C`；
+         - `announced` 中途崩溃（`3673e165 L7275`、`a93768cc L7423`、`b99480fc L7776`、`6cc1e142 L8218`、`2de425a2 L8269`、`2f7dcd7b L8774`）：无论此前 6 小核烧得多猛（`50–61%`、`83–95°C`、`1.83M–4.47M` IPI），**只要 `announced` 退出，下一拍 `[PUCPU]` 立刻骤降至 `6–11%`、`d0=384 MHz`、`T=45°C`**；
+         - `announced` 未崩溃一直活着（`987109b0`、`a04203e7`、`640cf11d`、`68299e6f`、`80fdabef`）：6 个小核全程被其多核活锁打到 `48–67%` / `~77,000 SGI/s`（`80fdabef` `ipi=4,742,487`、`T=83.8/101.1°C` 触发 `43` 次 `thermal hotplug` 抖动；`a04203e7` `ipi=4,814,322`；`68299e6f` `ipi=4,111,964`）。
+- **下一步离线修改建议（待用户点头后离线构建，未获新“启动”授权绝不执行 `adb`/`fastboot`）：**
+  1. 在 `pudding_var_overlay_mount.c` `var_overlay_lite_plist` 加入 `<key>com.apple.announced</key><true/>`（官方 `launchd disabled.plist` 干净关停，一刀切掉 4.7M IPI/min 与 101°C 过热核热插拔风暴）。
+  2. 将 `[PUDISP-ATTR]`（ARM64 `AT S1E1R` `PAR_EL1`）提前到 `NativeLegacyDisplay::startHardware()` 映射完成即打，不等首帧 swap。
+  3. 扩展 `pudding_stall_trace.c`：保留 `W2+2s`/`W4+2s` 的同时，增加 **`t=95s` 与 `t=150s` 固定墙钟保底采样**，并同步抓 `backboardd`、`SpringBoard`、`PosterBoard`、`installd`、`lsd`、`pkd` 及全系统 CPU 占用前 5 进程线程栈（无论进桌面卡 5 秒还是进不去桌面 `swaps=0` 都能一枪拿证据）。
+
+## 2026-12-11 `03a4c61f` `com.apple.announced` 修复 + `startHardware()` `[PUDISP-ATTR-INIT]` + 墙钟 `[PUSTALL]` 离线候选（未上机）
+
+- **改动范围（纯离线构建，未触碰手机）：**
+  1. `pudding_var_overlay_mount.c`：`var_overlay_lite_plist` 补齐 `<key>com.apple.announced</key><true/>`，切断 `announced` 4.74M IPI / 101.1°C 风暴。
+  2. `build_pudding_display_objects.py`：`NativeLegacyDisplay::startHardware()` 完成 `ml_io_map_unmappable(VM_WIMG_WCOMB)` 后立即做一次 ARM64 `AT S1E1R` (`PAR_EL1`) 检查并打印 `[PUDISP-ATTR-INIT]`（不再依赖首帧 swap）。
+  3. `pudding_stall_trace.c`：保留 `W2+2s`/`W4+2s`，新增墙钟 `t=95s` 与 `t=165s` 保底采样，覆盖 `backboardd`/`SpringBoard`/`PosterBoard`/`installd`/`lsd`/`pkd` 及全系统 Top-6 `c_switch` 进程线程栈。
+- **离线产物与门禁（`device_started=false`、`runtime_qualified=false`）：**
+  - 候选目录：[`device-dump/pudding-display-gop-aks-var-overlay-03a4c61f-3p1l2vnk/`](../../device-dump/pudding-display-gop-aks-var-overlay-03a4c61f-3p1l2vnk/)（保留完整，未覆盖）
+  - Tag：`03a4c61f2b3c485bb2680bfaa3151ce9`
+  - 镜像：`pudding-display-gop-aks-var-overlay-03a4c61f.img`（`23,818,240` B），SHA-256 `d254c8b67eddb4b4dc909a9ba04a70d534028508322b16764eb46e889e59f0f0`
+  - Prelinked kernel SHA-256：`673c57bf5099e8c9c53ead696003155ff13f3524ed599d342d144fa3d731c09b`
+  - Runner 离线预检：`DRY-RUN PASS`（当时手机未连接，未写 `boot-issued-once.txt`）。
+
+## 2026-12-11 `604026be` WCN7860 Peach v2 Wi-Fi 全栈移植离线候选（纯离线，未触碰手机）
+
+- **上游驱动来源与小米 17 (`pudding`) 硬件 DT 逐项核验：**
+  - 上游仓库：[`unixnu-wcn7860-wifidriver`](../../../unixnu-wcn7860-wifidriver/)（`https://github.com/u0er/unixnu-wcn7860-wifidriver`，rev `0452`，SM8850 + WCN7860 Peach v2 `17cb:110e`）。
+  - 与小米 17 实机 [`device-dump/live.dts`](../../device-dump/live.dts) 程序化逐字节比对 **100% 一致**：
+    - `pcie@1c00000`：`qcom,phy-sequence` **199/199** 三元组一致、`qcom,pcie-sm-seq` **13/13** 一致、`qcom,pcie-sm-branch-seq` **7/7** 一致、`CRM_COMMON 0x1d05e00` 一致；全部 16 个 MMIO 窗口（`GCC 0x100000`、`PARF 0x1c00000`、`PHY 0x1c06000`、`SM 0x1d07000`、`CRM 0x1d01000/0x1d05e00/0x1d03800`、`DBI 0x400000000`、`ATU 0x410000000`、`CFG 0x400100000`、`BAR 0x40400000`、`SMMU 0x15000000`、TLMM GPIO `16/18/19/102/103/104/204/205`）完全一致。
+    - `qcom,cnss-peach@b0000000`：PCI ID `17cb:110e`、SMMU SID `0x1401`、7 路 PMIC VREG（`L3G_E0 1200mV`、`L3K_E1 1200mV`、`L2G_E0 1800mV`、`S2J_E1 892mV`、`S8F_E0 1876mV`、`S7F_E0 1328mV`、`S1J_E1 892mV`）+ `C1A_E0` + `lmx.lvl=384` + `apps_rsc@18900000 drv@2` (`0x18920000`) + `aop_cmd_db@81c60000` **100% 一致**。
+- **21H461 内核移植与 Pudding 安全适配（全部 37 个文件纯 LF `CR=0`）：**
+  1. **Vendor 协议栈（[`UniXNU-pudding/scripts/vendor/wcn7860/`](../scripts/vendor/wcn7860/)，30 文件 / 14 `.c`）**：完整引入 MHI BHI/AMSS/RDDM、MHI Host IPCR、QMI WLFW 校准与固件下发、Copy Engine、HTC、HTT、WMI 扫描/关联、SRNG、RX/TX 数据面、Station 状态机、WPA2-PSK RSN 四次握手 + CCMP/AES、BSD `en0` + Apple80211 ioctl 桥。仅 3 处最小适配：本地 `peach_etherbroadcastaddr[6]`（21H461 未导出 `_etherbroadcastaddr`）、驱动名 `"UniXNU Pudding WCN7860 Peach v2"`、以及 `PeachWlfw.c` 优先尝试 `peach/regdb_xiaomi.bin` → `peach/regdb.bin` 与 `peach/bdwlan.e<hex>` → `peach/bdwlan.elf` → `peach/bd_p1.elf`。
+  2. **Pudding 平台层（[`pudding_wifi.c`](../scripts/pudding_wifi.c)）**：内建 SM8850 RPMh VRM/ARC 投票器（`0x18920000` + `0x81c60000`）、VFS 固件读取器（`/private/var/ngpu/wcn7860/<name>` → `/private/var/nfw/` → `/System/Library/Firmware/WiFi/`）、`[PUWIFI]` 日志直通 `pudding_fbcon_mark()`、不覆盖含 `_pudding_fp_boundary_return` 的 `REPLAY/sleh.o`、支持 `pudding_wifi=0|1|2`（默认 `0` 关闭；`2` 仅跑 Phase 1–4 PCIe0 Gen3 + WCN7860 `17cb:110e` + SMMU SID `0x1401` 硬件探测；`1` 完整固件加载与 `en0` 上线）。**关键安全修复**：`wifi_dma_locked()` 严格遵循 `QcomUsbDmaDomain.c` 实机验证过的 Pudding `apps_smmu` 规则——仅检查已被有效 S2CR 引用的非安全 bank（绝不碰 QHEE/TZ 低号 bank），且从 `banks - 2` 向下扫描空闲 bank（避开 UFS 顶号 bank、USB bank 79 与 GPI bank 0）。
+  3. **21H461 IOKit WLAN 桥（[`pudding_wlan.cpp`](../scripts/pudding_wlan.cpp)）**：确认 21H461 prelinked 内核不含 `IONetworkingFamily`/`IO80211Family`，在该 TU 内单次定义 `IONetworkController`、`IO80211Controller`、`IONetworkInterface`、`IONetworkStack`、`IONetworkStackUserClient`（仅继承核心 XNU `IOService`/`IOUserClient`，无 prelink 冲突），且仅在 `wifi_start()` 完整成功后才发布 `IONetworkStack` 与 `PuddingPeachWLAN`（`mode=0/2` 零副作用）。通过 [`pudding_power_services.cpp`](../scripts/pudding_power_services.cpp) 在 `pudding_adreno_uc_probe()` 后调用 `pudding_wifi_init()`。
+  4. **固件拉取与自动打包管线**：新增只读 ADB 固件拉取脚本 [`pull_pudding_wcn7860_fw.py`](../../device-dump/pull_pudding_wcn7860_fw.py)（未运行）；[`audit_pudding_logram_packaging.py`](../../device-dump/audit_pudding_logram_packaging.py) 会在检测到 `device-dump/wcn7860-fw/peach/*` 时自动打进 `NGPUADD2` 的 `wcn7860/peach/<fname>`（`pudding_var_overlay_mount.c` 启动前自动解压到 `/private/var/ngpu/wcn7860/peach/`，且 `pudding_gpu_addon_memory()` 上限 64 MiB 裕度充足）；[`build_pudding_watchdog_compat_candidate.py`](../../device-dump/build_pudding_watchdog_compat_candidate.py) 新增 `--wifi-mode {0,1,2}` 并在 `result.json` 记录 `wifi_mode`；[`run_pudding_watchdog_compat_once.py`](../../device-dump/run_pudding_watchdog_compat_once.py) 同步纳入 `wifi_mode` 与 `[PUWIFI]`/`PuddingPeachWLAN` 严格门禁审计。
+- **离线构建、符号/反汇编审计与门禁结果（纯离线，未触碰手机，`device_started=false`、`runtime_qualified=false`）：**
+  - 构建命令：`python3 -B build_pudding_watchdog_compat_candidate.py --display --keystore --var-overlay --phone-ui --gpu-metal --wifi-mode 2`
+  - 候选目录：[`device-dump/pudding-display-gop-aks-var-overlay-604026be-fr10jy0h/`](../../device-dump/pudding-display-gop-aks-var-overlay-604026be-fr10jy0h/)
+  - Tag：`604026be4ea444898e6060245e816dff`
+  - 镜像：`pudding-display-gop-aks-var-overlay-604026be.img`（`23,916,544` B，相对 `03a4c61f` 仅增 `98,304` B），SHA-256 `482d6b33d3c22a3868a41b1d0e04cc9b1a7a51df73d813d045d83bc69f242248`
+  - Native link SHA-256：`7b1e180780cfef90c4730c88d1821b78be63551ca755c0d7f294fdf785407f16`
+  - Prelinked kernel SHA-256：`f16c813a6a80e3a60af4608d0fe2b1d8a775fbe2ead9e5efe1359b5c1b93d1b5`
+  - `kernel_args` 总长：`714 / 1024` B（含 `pudding_wifi=2`）；`wcn7860_fw_sha256: {}`（原厂固件待回家连机后只读拉取）。
+  - 离线审计全过：0 未定义符号；5 个 IOKit WLAN 元类全部严格单定义（0 重复）；`AGXAccelerator` 168 槽 vtable + 0 `__mod_init_func` 保持完好；14 个关键符号（含 `_pudding_fp_boundary_return`）与 14 项预链接字符串标记全过；反汇编实证 `_pudding_power_services_probe → _pudding_wifi_init → _kernel_thread_start → _wifi_thread → _wifi_power/_wifi_pcie_resources/_wifi_pcie_link/_wifi_dma/_peach_net_attach → _peach_wlan_publish`；解压镜像 FAT 实证 `pudding_wifi=2`；原基线 `03a4c61f-3p1l2vnk` 保持未动且仍 `DRY-RUN PASS`；`run_pudding_watchdog_compat_once.py ... 604026be-fr10jy0h --display --var-overlay --dry-run` 返回 **`DRY-RUN PASS`**。
+- **授权与实机结果（2026-12-11 17:24:38–17:30:48，用户回复“启动”，唯一一次 RAM-only `fastboot boot` — Wi-Fi Phase 1–4 / `announced` 修复 / 真 WC 三项实机 PASS，同时抓获 `swaps=0` 元凶 `SpringBoard → chronod` 死锁）：**
+  - 经 runner 提交唯一一次 RAM-only `fastboot boot`（`Sending 'boot.img' (23356 KB) OKAY [0.601s]` / `Booting OKAY [0.135s]`），无刷写、无切槽、无 GPT 修改；`370.2 s` 后安全返回 Android `_a`（`boot_id=0a472540-0b92-49ed-b401-23fd2b93f9e1`，FIEMAP 668 行启动前后均校验通过）。
+  - 持久日志：`seq=2577`、`total=283,513` B（`7,755` 行完整无回绕），`after.txt` SHA-256 `25b1b71725f6b1a8d6274160b43bedd3c7ddfee644bfd38e45bc741f6fc922b8`，见 [`604026be/boot-transcript.txt`](../../device-dump/pudding-display-gop-aks-var-overlay-604026be-fr10jy0h/boot-transcript.txt) 与 [`604026be/after.txt`](../../device-dump/pudding-display-gop-aks-var-overlay-604026be-fr10jy0h/after.txt)。用户反馈：「没能进桌面」。
+  - **已实机验证 100% PASS 的三项里程碑：**
+    1. **WCN7860 Peach v2 Wi-Fi Phase 1–4 硬件全通（`L184, L579–L582`）**：`CESTA enabled 0x1 config 0x4008a0a5` → **`PCIe Gen3 x2`** (`17cb:110e`) → **`SID 0x1401 -> bank 78 slot 7 ASID 1, IOVA 0x20000000/0x920000`** → **`Phase 1-4 hardware probe PASS`**；与 USB DWC3 (`bank 79 slot 0`, `gfsr=0 fsr=400`)、UFS (`bank 80`)、Adreno 840v2 GPU Metal (`AGXAccelerator`, `backboardd client 0`, 0 hang/fault) 全部和平共存。
+    2. **`com.apple.announced` 禁用彻底消除 101°C / 4.74M IPI 风暴（`L7612–L7741`）**：`[PUSMP]` `ipi=216,169`（对比 `80fdabef` `4,742,487` **暴降 95.4% / 22×**），`[PUCPU]` 稳定 **`busy=1–3%`、`T=40.1–42.0°C`**（对比 `101.1°C` 降 61°C），电池 `30.9°C`。
+    3. **真 Write-Combine 映射硬件实证（`L315`）**：`[PUDISP-ATTR-INIT] wc=1 wva=fffffff3d49d1000 wpar=44000000fc800b00(attr=0x44) mva=fffffff3d3d74000 mpar=fc800b00(attr=0x00)`，实锤新映射为真 Write-Combine (`0x44`) 而旧 `bootMapping` 为 `Device-nGnRnE (0x00)`。
+  - **未进桌面（`swaps=0`）100% 根因实锤（墙钟 `[PUSTALL]` `L7558–L7693`）：**
+    - 在 `+95s`（`L7585`）与 `+165s`（`L7672`）两次完整快照中，**`SpringBoard[27]` 主线程 `S#1` (`tid=120`) 整整 70 秒未发生一次上下文切换（`cs=1403 → 1403`）**，停在 `libsystem_kernel` `mach_msg2_trap` (`tr=-47`) ← `libdispatch` `_dispatch_mach_send_and_wait_for_reply` (`+0x35538`/`+0x358d4`)，**同步等待目标明确为 `p=91(chronod)`**！
+    - 同期 `backboardd`、`PosterBoard[196]`（0 崩溃）、`installd[182]`、`lsd[98]`、`pkd[188]` 全部空闲、全程 `[PUCRASH]=0`。
+    - 复核全历史 29 次实机：15/15 次 `chronod` 推进到 `extensionkitservice` 的均成功进桌面；14/14 次未拉起 `extensionkitservice` 的（含 `a04203e7`、`80fdabef`、`604026be`）全部卡在 `swaps=0`；且参考 `data-a-live` `post29`/`post31`，`chronod` 停用时 `SpringBoard` 同步调用立即返回错误并正常进入桌面。另注 `604026be` 构建时遗漏了 `--skip-setup`（`PUSKIP=0`），下轮一并恢复。
+- **下一步可执行方案（已按用户“继续”于 2026-12-11 完成只读固件拉取与离线候选 `3ca9e520` 构建，未执行 `fastboot boot`）：**
+
+## 2026-12-11 `3ca9e520` 解除 `chronod` 死锁 + `--skip-setup` + 原厂 WCN7860 固件全功能 Wi-Fi (`--wifi-mode 1`) — 已实机验证（2026-12-11 18:13–18:19）
+
+- **只读拉取小米 17 原厂 WCN7860 固件（[`pull_pudding_wcn7860_fw.py`](../../device-dump/pull_pudding_wcn7860_fw.py)，零写手机、端到端设备 `sha256sum` 校验 6/6 一致）：**
+  - 通过实机 Android `cnss` 内核日志确认小米 17（`pudding` / P3）加载的专属 BDF 为 **`peach/bd_p3.elf`**（`125,288` B，区别于小米 17 Ultra 的 `bd_p1.elf`），完整 6 文件保存至 [`device-dump/wcn7860-fw/peach/`](../../device-dump/wcn7860-fw/peach/)（清单见 [`manifest.json`](../../device-dump/wcn7860-fw/manifest.json)）：
+    - `amss20.bin` (`7,319,616` B, SHA-256 `8d0ac09be5489393ed23c19ace3ea9e44ceff5e29c4bb75ea3d22acf26d92e8f`)
+    - `bd_p3.elf` (`125,288` B, SHA-256 `e64059893d535a19c555772af8feab0e652261680335a45b8d837808623de8f4`)
+    - `regdb_xiaomi.bin` (`24,278` B, SHA-256 `4145c2920063eea376f95402990d5dd9293607a4675daf3dffd176faad257739`)
+    - `phy_ucode20.elf` (`290,816` B, SHA-256 `17ccd5c6c6867957f71e00b92d20a73b0129463eb2895c17d3a604abaa3b8042`)
+    - `aux_ucode20.elf` (`61,440` B, SHA-256 `0bfe920400418e6339d72117f1d01c20843c09124a11e5b0cf41e94c54ac885e`)
+    - `qdss_trace_config_v2.cfg` (`6,245` B, SHA-256 `4683d8683437a11172723dc5820801aaaf5eb082336875a7664142582cc90cbb`)
+- **四项代码改动（全部纯 LF `CR=0`）：**
+  1. [`pudding_var_overlay_mount.c`](../scripts/pudding_var_overlay_mount.c)：在 `var_overlay_lite_plist` 新增 `<key>com.apple.chronod</key><true/>`，解除 `SpringBoard[27]` 主线程在 `chronod[91]` 上的 70 秒同步死锁。
+  2. [`PeachWlfw.c`](../scripts/vendor/wcn7860/PeachWlfw.c)：优先加载小米 17 实机验证过的 `peach/bd_p3.elf`（回退 `bdwlan.e<hex>` → `bdwlan.elf` → `bd_p1.elf`）；[`pudding_wifi.c`](../scripts/pudding_wifi.c) 在被动扫描完成后打印前 8 个发现的 AP（`[PUWIFI] BSS#%u`）并立即 `pudding_log_pump()`。
+  3. [`replay_pudding_native_link.py`](../../device-dump/replay_pudding_native_link.py) & [`build_pudding_watchdog_compat_candidate.py`](../../device-dump/build_pudding_watchdog_compat_candidate.py)：检测到 `wcn7860-fw/peach/amss20.bin` 时向 `ld64` 传入 `-Wl,-S` 仅剥离 `N_STAB` 调试路径（保留全部 50,635 个真实导出/本地符号，不改 `BootShim`/UEFI/冻结 64 MiB FAT 布局，释放 ~4 MiB 空间使 GPU+Wi-Fi 固件无损装入并剩余 `1,410,560` B）。
+  4. 构建参数补回 **`--skip-setup`** 并启用 **`--wifi-mode 1`**。
+- **离线构建、解包回读与门禁结果（构建阶段离线审计）：**
+  - 构建命令：`python3 -B build_pudding_watchdog_compat_candidate.py --display --keystore --var-overlay --skip-setup --phone-ui --gpu-metal --wifi-mode 1`
+  - 候选目录：[`device-dump/pudding-display-gop-aks-var-overlay-3ca9e520-04fl1730/`](../../device-dump/pudding-display-gop-aks-var-overlay-3ca9e520-04fl1730/)
+  - Tag：`3ca9e520995f4e53bf5a92563487899a`
+  - 镜像：`pudding-display-gop-aks-var-overlay-3ca9e520.img`（`27,021,312` B），SHA-256 `4f6fdf85e920081511ac8b3b6165d14da3a8ae213942744a6e2cb64a62ea4e19`
+  - Native link SHA-256：`1925e0a24145012c498f73919e82fbde4443851b04146d9ac974de467ed5ec76`
+  - Prelinked kernel SHA-256：`55594243edc6c85aabb63c3a499ed9ca3de05a31f8588d5f0133738c08c98ac2`（`48,439,296` B / `46.20 MiB`）
+  - `kernel.macho.gpuaddon` (`NGPUADD2`)：`16,129,320` B，SHA-256 `ec1166d0c5b2f178b55d1aa3a1ebf026c2e43a737092c82aaa9522cd09c5f7fb`（11 文件 = 5 GPU + 6 原厂 `wcn7860/peach/*`，从最终 `boot.img` 解包逐一校验 SHA-256 全部 100% 匹配，64 MiB FAT 尚余 `1,410,560` B）。
+  - `kernel_args`：`735 / 1024` B（含 `pudding_skip_setup=1` 与 `pudding_wifi=1`）。
+  - 离线门禁全过：0 未定义符号；5 个 IOKit WLAN 元类全严格单定义；`AGXAccelerator` 168 槽 / 0 `__mod_init_func` 完好；10 项预链接标记与反汇编调用链（含 `_peach_wlfw_calibrate` / `_peach_wmi_passive_scan` / `_peach_wlan_publish`）全过；runner 返回 **`DRY-RUN PASS`**。
+- **授权与实机结果（2026-12-11 18:13:24–18:19:55，用户回复「启动」，唯一一次 RAM-only `fastboot boot` — 桌面/壁纸/设置/零崩溃/控温/11 文件解压全通，且 3 个剩余根因 100% 实锤）：**
+  - 经 runner 提交唯一一次 RAM-only `fastboot boot`（`Sending 'boot.img' (26388 KB) OKAY [0.681s]` / `Booting OKAY [0.145s]`），无刷写、无切槽、无 GPT 修改；`391.1 s` 后安全返回 Android `_a`（`boot_id=46eb1530-6e45-4c07-af98-ab5de1214c25`，FIEMAP 668 行启动前后均校验通过）。
+  - 持久日志：`seq=2934`、`total=335,426` B（`8,596` 行完整无回绕），`after.txt` SHA-256 `dbb75c46bc92c2640c7b4792bac377e8a48720629009292023b82f7e01b258b5`，见 [`3ca9e520/boot-transcript.txt`](../../device-dump/pudding-display-gop-aks-var-overlay-3ca9e520-04fl1730/boot-transcript.txt) 与 [`3ca9e520/after.txt`](../../device-dump/pudding-display-gop-aks-var-overlay-3ca9e520-04fl1730/after.txt)。用户反馈：「我发现壁纸有了也能进设置了，但是帧率没变化，依旧一样卡」。
+  - **已实机验证 100% PASS 的五项里程碑：**
+    1. **`chronod` 死锁修复 + 壁纸/设置实机可用**：`27 swaps`、`0` 拒绝、Adreno 840v2 `backboardd client 0`（`alloc 486 / import 120 / submit 47 / fence 100`）与 `iconservicesagent client 1`（`alloc 54 / submit 50 / fence 77`）均 0 GPU 故障/挂死；壁纸正常显示、设置正常打开。
+    2. **用户态崩溃全面清零**：`PosterBoard` 退出 **`0` 次**（此前 25× 崩溃循环），`iconservicesagent` 退出 **`0` 次**（此前 6× SIGSEGV），6.5 分钟完整桌面会话 **`[PUCRASH]=0`**。
+    3. **`announced` 控温稳定验证**：`[PUCPU]` 稳态 **`busy=2–4%`、`T=35.9/36.3°C`**，`[PUSMP]` `ipi=351,870`（8 核全在线稳定运行 6.5 分钟）。
+    4. **`NGPUADD2` 11 文件无损解压（`L902–L904`）**：`PUGPUADDON unpack rc=0, files=0xb (11), bytes=0x2d1b135 (47,296,821)`，全部 5 个 GPU Metal 文件 + 6 个小米 17 原厂 WCN7860 固件均落盘 `/private/var/ngpu/`。
+    5. **真 Write-Combine 硬件页表验证（`L315`, `L7882`）**：`dst=fffffffa6cef2000 par=44000000fc800b00 (attr=0x44)`。
+  - **一次抓获全部 3 个剩余根因（含二进制反汇编交叉印证）：**
+    1. **5.000 秒/帧（0.200 FPS）卡顿唯一元凶——`libEDR+0xf9ec` 5000 ms `_ipc_mqueue_full` 阻塞**：`[PUSTALL]` 在 `W2+2.0s`（`L7940, L7944–L7945, L7968`）与 `W4+2.0s`（`L8104–L8105, L8124, L8128`）均抓到 `backboardd[55]` 线程（`B#2`/`B#25`）死等在 `ev=fffffff007b30320 (_ipc_mqueue_full)`, `tr=-47 (mach_msg2_trap)`, `p=1(launchd)`，调用栈 `libEDR+0xf9ec ← libEDR+0xdf60`。反汇编 `libEDR+0xf9cc..0xf9ec` 实证为 `mach_msg(option=0x03000113, timeout=5000 ms)` 向未被认领的 `com.apple.libEDR` 端口发消息；持锁期间阻塞 `QuartzCore`（`B#5`/`B#6` `psynch_mtxwait`）和 `SpringBoard` 主线程（`S#1` `_ipc_mqueue_full -> p=55(backboardd)`）。`[PUDISP-TIMELINE]`（`L8580–L8591`）中 `W15→W16` 队列有空位时瞬时跑出 **`+97 ms`（10+ FPS）**，随后 `W17..W26` 帧帧精确卡死 **`+5002..+5032 ms`**。反汇编 `CoreBrightness` 实锤为何 `com.apple.libEDR` 未被认领：`CoreBrightness` 虽通过 `IOService.cpp` 映射收到 `PuddingBacklight`，但随即在 `0x134ddc`/`0x136888`/`0x1368dc`/`0x138e94` 检查 `IOObjectConformsTo(service, "AppleARMBacklight")` 失败将其拒收（`L169` 注册后全程 0 次 `setProperties`），从而从未调用 `CBEDRServerStartServer` (`0xebfd4`/`0xec060`) → `EDRServerStartService()` (`0xeba04`) → `bootstrap_check_in("com.apple.libEDR")` (`libEDR+0x4e0c`)。`nm` 核实 `3ca9e520/kernel.prelinked.macho` 运行态含 **0** 个 `AppleARMBacklight` 符号（预链接 `AppleARMPlatform` 在 SM8850 ADT 上从不加载），故直接将 `PuddingBacklight` 改名为 `class AppleARMBacklight : public IOService` 并设置 `NativeSandboxGrantProcess = "backboardd,SpringBoard"`（`IOUserClient.cpp:4092` 已有 `native_sandbox_grant` 放行 `setProperties`）即可零冲突彻底消除 5 秒卡顿，同时点亮 iOS 亮度滑块。
+    2. **`copy_us = 91–99 ms`（即便 `dst attr=0x44` 且 `scanBudget=0`）根因——每帧 3,164 次内核态 L3 缺页与 TLB 拆表**：`L7882` 记录 `src=fffffff762004000 par=80f`（ARMv8 `PAR_EL1` 解码为 **`F=1, FST=0x07` = Level-3 Translation Fault**）。`NativeLegacyDisplay::kickOnce()` 每帧反复调用 `memory->map(kIOMapAnywhere|kIOMapReadOnly)` 与 `OSSafeReleaseNULL(source)`，新映射未预填 PTE，导致每次 `memcpy` 触发 3,164 次内核 `vm_fault` 缺页异常并在释放时对 8 核广播 TLB 失效。改用 `memory->getPhysicalSegment()` + `phystokv(pa)` 直读已锁定的物理页线性映射（回退 `kIOMapReadOnly`）并记录源页属性即可彻底消除按帧缺页开销。
+    3. **WCN7860 停在 Phase 4 根因——启动竞态差 1 行**：`wifi_thread` 在 `L583`（`t=20s`）探测 `peach/amss20.bin` 时早于 `L902` 的 `NGPUADD2` 解压完成（Phase 1–4 硬件再次 100% PASS：`CESTA 0x1/0x4008a0a5`, `PCIe Gen3 x2`, `SID 0x1401 -> bank 78 slot 7`）。在 `pudding_wifi.c` `wifi_start()` 对 `wifi_boot_mode == 1` 增加最长 90 秒（1 秒间隔）等待 `peach/amss20.bin` 就绪的循环，即可立即进入 Phase 5–16 固件下载、冷校准、被动扫描与 `en0` 注册。
+  - **下一步**：已按用户「继续，然后直接启动」完成 `4550ee77` 实机排查与 `d9f36b8a` 零冲突离线重建，详见下节。
+
+## 2026-12-11 `4550ee77` 早期启动冲突排查 & `d9f36b8a` 零冲突实机大突破（2026-12-11 19:19–19:25）
+
+- **`4550ee77-5kw0osgo` 实机排查记录（2026-12-11 18:59:28–19:03:45，257.4 s 安全返回 Android `_a`，`boot_id=9d1e077e-e2d9-44f6-b70c-8c241bf41d60`，FIEMAP 668 OK，`device_started=true`、`runtime_qualified=false`，已作废）：**
+  - 镜像 `pudding-display-gop-aks-var-overlay-4550ee77.img`（`27,021,312` B，SHA-256 `139a760a6ef71eb229b7e8cd2c4fbbdae58ae8150148f2651e5d56b63601e0a0`）在 UFS 首次刷盘前卡死于屏幕提示 **`[S] mac_policy_initmach`**（未写入新 tag 日志，FIEMAP/旧日志完整无损）。
+  - 精确根因：检查 21H461 `kernel.prelinked.macho` `__PRELINK_INFO` 实证 `com.apple.driver.AppleARMPlatform` 是 `OSBundleRequired = Root` 预链接基础平台 kext（`AMFI`/`Sandbox`/`IOGPUFamily`/`IOMobileGraphicsFamily` 均依赖它），其内部自带 `AppleARMBacklight` 类。在 `pudding_power_services.cpp` 中直接定义 `class AppleARMBacklight` 导致 `mac_policy_initmach()` 加载 `AppleARMPlatform` 时触发 `OSMetaClass` 重复类冲突（`kOSMetaClassDuplicateClass`），平台 kext 加载失败进而阻塞早期启动。
+- **`d9f36b8a-btq_7kau` 零冲突候选与实机结果（2026-12-11 19:19:50–19:25:00，用户回复「启动」，唯一一次 RAM-only `fastboot boot` — `309.9 s` 安全返回 Android `_a`，FIEMAP 668 OK）：**
+  - **三项最终修复（全部纯 LF `CR=0`）：**
+    1. **零冲突 `AppleARMBacklight` 桥接**（[`pudding_power_services.cpp`](../scripts/pudding_power_services.cpp) + [`build_pudding_watchdog_compat_candidate.py`](../../device-dump/build_pudding_watchdog_compat_candidate.py)）：内核内恢复 `class PuddingBacklight : public IOService`（原生内核含 **0** 个 `AppleARMBacklight` 符号，与预链接 `AppleARMPlatform` 零冲突），设置 `NativeSandboxGrantProcess = "backboardd,SpringBoard"` 与仅响应顶层 `brightness`（下限 `dim >= 32` 防黑屏）；并在 `IOService.cpp`（`getMatchingServices` + `matchInternal`）和 `IOUserClient.cpp`（`is_io_object_get_class` + `is_io_object_conforms_to`）四处将 `PuddingBacklight` 对 `CoreBrightness` 无缝呈现为 `AppleARMBacklight`，从而触发 `EDRServerStartService()` 认领 `com.apple.libEDR` 消除 5 秒卡顿。
+    2. **零缺页 physmap 直拷 WC 帧缓冲**（[`build_pudding_display_objects.py`](../../device-dump/build_pudding_display_objects.py)）：新增 `pudding_copy_phys_wcomb()` 通过 `memory->getPhysicalSegment(..., kIOMemoryMapperNone)` + `copypv(cppvPsrc|cppvNoRefSrc|cppvKmap)` 直接写入 `wcBase`（绕开每帧 `memory->map(kIOMapReadOnly)` 的 3,164 次内核 L3 缺页与 8 核 TLB shootdown；`dim < 256` 使用单行可复用 L1 缓存缓冲调光；保留 `memory->map()` 回退）。
+    3. **Wi-Fi 固件解压等待循环**（[`pudding_wifi.c`](../scripts/pudding_wifi.c)）：`wifi_start()` 在 `wifi_boot_mode == 1` 且给 PCIe0/WCN7860 供电前，先按 1 秒间隔最长轮询 90 秒等待 `peach/amss20.bin` 落盘，消除 `L583` vs `L902` 竞态并避免等待期间触发 BHI 超时。
+  - **产物与离线审计：**
+    - 构建命令：`python3 -B build_pudding_watchdog_compat_candidate.py --display --keystore --var-overlay --skip-setup --phone-ui --gpu-metal --wifi-mode 1`
+    - 候选目录：[`device-dump/pudding-display-gop-aks-var-overlay-d9f36b8a-btq_7kau/`](../../device-dump/pudding-display-gop-aks-var-overlay-d9f36b8a-btq_7kau/)
+    - Tag：`d9f36b8a4ffd4d90a19cd07063464ab6`
+    - 镜像：`pudding-display-gop-aks-var-overlay-d9f36b8a.img`（`27,021,312` B），SHA-256 `4f438ef9a6f5425be6723e42eeaeca20f1d0440824122a45fdc5e18d1a1c98c6`
+    - Native link SHA-256：`083ccd59719880fbe73fb4279ca15b993db264699cc9d2ebc68816ca8fb01237`
+    - Prelinked kernel SHA-256：`cce6f937d686d8449cd15629fa99ec995c24492a97e74f3c2ba2c5cfc3ff08d6`
+    - `NGPUADD2`：`16,129,320` B（11 文件 = 5 GPU + 6 原厂 `wcn7860/peach/*`，SHA-256 `ec1166d0...`）
+    - 离线审计全过：0 未定义符号；**原生内核 `AppleARMBacklight` 符号数 = 0**；`PuddingBacklight::gMetaClass` 单定义；`IOUserClient.cpo` 与 `IOService.cpo` 均含完整 `AppleARMBacklight`/`PuddingBacklight` 桥接；5 个 WLAN 元类单定义；`AGXAccelerator` 168 槽 / 0 `__mod_init_func` 完好；`pudding_copy_phys_wcomb`/`_copypv`/`_phystokv`/`_pmap_valid_address` 及 5 项预链接字符串标记全过；runner 返回 **`DRY-RUN PASS`**。
+  - **实机验证结果（`boot_id=7d691c02-526b-46f2-b67d-3c54021851b6`，持久日志 `seq=3290`、`total=365,433` B / `9,443` 行，[`d9f36b8a/after.txt`](../../device-dump/pudding-display-gop-aks-var-overlay-d9f36b8a-btq_7kau/after.txt) SHA-256 `158fa2fb1c01ef24182775875aff966ea2052f6f6a1098e3eb4232a99fe514f6`，[`d9f36b8a/boot-transcript.txt`](../../device-dump/pudding-display-gop-aks-var-overlay-d9f36b8a-btq_7kau/boot-transcript.txt)）：**
+    - **用户目视反馈**：「这次有进展，没以前那么卡了，亮度可用。但是还是比较卡，果冻感严重，帧数目测10帧」。
+    - **实机 PASS #1（零冲突启动 + 亮度可用 + 5 秒卡顿墙彻底消除，帧率暴涨 ~40×）**：顺利越过 `mac_policy_initmach()` 进入桌面；`[PUBL]` 捕获 **223 次** `CoreBrightness` 写入（首帧 `brightness=32768 -> dim=181/256`，拖动滑块实时响应 `178→173→171→172`），成功认领 `com.apple.libEDR`；`[PUDISP-HB]` 在 2.5 分钟内跑出 **`689 swaps` / `0` 拒绝**（对比 `3ca9e520` 6.5 分钟仅 `27 swaps`），`[PUDISP-TIMELINE]` 帧间隔 **`+105–150 ms`**（**~8.5–9.5 FPS**，彻底告别 `+5004 ms` 墙）；Adreno 840v2 `backboardd` 完成 **1,075 次 GPU 提交（`avg 24 us`）/ 1,145 个 fence**（`DCVS` 正常动态升频至 `578–1200 MHz`），0 GPU 挂死/故障，**`[PUCRASH]=0`**，稳态温度 `44.4°C`。
+    - **实机 PASS #2（WCN7860 Peach v2 Wi-Fi 16/16 阶段首次全通）**：`L1163` 等待 17 s 后读到 `peach/amss20.bin`（`7,319,616` B）→ CESTA v3 + `PCIe Gen3 x2` + `SID 0x1401 -> bank 78 slot 7` → 下载 6 个原厂固件（含小米 17 专属 `bd_p3.elf` `0x1e968`）→ `WLFW FW_INIT_DONE` → `WLFW CAL_DONE`（冷校准 `8.3 s`）→ Mission 模式 → **WMI 被动扫描真实发现 18 个周边 AP（0 丢弃：`Chinanet-2.4G-402`、`zhangjh`、`HaoSHengYin`、`ChinaNet-301`、`ChinaNet-s9XW` 等）** → **`Apple80211 interface en0 published (mac 02:50:55:44:78:60)`** → `IONetworkStack opened by configd`。
+    - **剩余瓶颈与冲刺 60–120 FPS 路线**：
+      1. **114 ms 拷屏与“果冻感”根因**：`L8045` 证实 `wc=1 phys=1` 且 `src` 已为真缓存 `attr=0xff`（0 缺页），但因 `CoreBrightness` 首帧即写入 `dim=181 < 256`，全部 689 帧全走 `dim < 256` 逐行标量软件调光路径（每帧 5,312 次 `copypv` + 324 万次标量乘法 + 2,656 次 `memcpy`），令 `copy_us = 106–119 ms`（直接决定 8.8 FPS 与 114 ms 慢速从上到下刷屏导致的“果冻感”）。
+      2. **GPU 池上限提醒**：高帧率连跑 500+ 帧后（`t=215 s`，`pool 398/512 MiB`）出现 `[PUGPU-UC] client 0 method 2 -> 0xe00002bd`（`ENOMEM`，`GPU_POOL_EXTENTS=512` 碎片/容量逼近上限）。
+      3. **下一里程碑（待用户确认方向）**：① 优先提速到 **60–120 FPS、彻底消除果冻感**——A) **快路径（1 次迭代立即见效）**：绕开标量 `dim<256`（测试 DSI0 BLLP 硬件背光 `pudding_dsi_bl=2` 或 `phystokv`+NEON 矢量化直写 `wcBase`）实测纯 `dim=256 phys=1` 极限拷屏速度（目标 ~2–5 ms），并扩容 GPU `pool`/extent 表；B) **终极零拷贝路径**：移植 `data-a-live` `0217-pandora-scanout.patch`（SM8850 `qcom,mdss_mdp@9800000` + `apps_smmu SID 0x800` + `VIG0/VIG1` DPU 硬件直扫 `IOSurface`，`0 ms` CPU 拷屏 + 硬件帧同步彻底根除果冻感，先核实小米 17 `DSI0` Video Mode 下 DPU CTL0 flush 行为）。

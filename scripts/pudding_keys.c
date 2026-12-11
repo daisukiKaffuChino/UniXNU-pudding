@@ -20,6 +20,7 @@
 
 extern vm_offset_t ml_io_map(vm_offset_t, vm_size_t);
 extern kern_return_t thread_terminate(thread_t);
+extern void clock_set_calendar_microtime(clock_sec_t secs, clock_usec_t microsecs);
 extern void pudding_fbcon_mark(const char *);
 extern int pudding_hid_send_buttons(uint32_t mask);
 extern void pudding_cpu_input_boost(void);
@@ -230,6 +231,99 @@ out:
 	thread_block(THREAD_CONTINUE_NULL);
 }
 
+/*
+ * Batch 3A: PMK8850 SPMI v8 RTC (SID 0, rtc@6100, PPID 0x061).
+ * Verified against dt-out/dtbo/dtbo-0.dts & dtbo-1.dts (compatible="qcom,pmk8350-rtc", reg=<0x6100 0x6200>).
+ * Read-only: control 0x46 bit 7 = RTC running; data 0x48..0x4b little-endian seconds.
+ */
+int pudding_rtc_read(uint32_t *secs);
+int
+pudding_rtc_read(uint32_t *secs)
+{
+	static uint16_t rtc_apid = PK_NO_APID;
+	if (!secs) {
+		return -1;
+	}
+	if (!pk_core) {
+		pk_core = ml_io_map(PK_CORE_PA, 0x1000);
+	}
+	if (!pk_map) {
+		pk_map = ml_io_map(PK_MAP_PA, 0x8000);
+	}
+	if (!pk_own) {
+		pk_own = ml_io_map(PK_OWN_PA, 0x8000);
+	}
+	if (!pk_obs) {
+		pk_obs = ml_io_map(PK_OBS_PA, 0x40000);
+	}
+	if (!pk_core || !pk_map || !pk_own || !pk_obs) {
+		return -1;
+	}
+	if (rtc_apid == PK_NO_APID) {
+		const uint32_t ver = pk_rd(pk_core, 0);
+		const uint32_t count = pk_rd(pk_core, 4) & 0x1fffu;
+		unsigned owner = 0;
+		if (ver < 0x80000000u || count == 0 || count > PK_MAX_APIDS) {
+			return -2;
+		}
+		rtc_apid = pk_find_apid(0x061u, count, &owner);
+		if (rtc_apid == PK_NO_APID) {
+			return -3;
+		}
+	}
+	uint8_t ctrl = 0, b[4] = {0, 0, 0, 0}, b0 = 0;
+	if (!pk_spmi_read(rtc_apid, 0x46u, &ctrl)) {
+		return -4;
+	}
+	if (!(ctrl & 0x80u)) {
+		return -5;
+	}
+	for (int tries = 0; tries < 2; tries++) {
+		for (int i = 0; i < 4; i++) {
+			if (!pk_spmi_read(rtc_apid, (uint8_t)(0x48u + i), &b[i])) {
+				return -4;
+			}
+		}
+		if (!pk_spmi_read(rtc_apid, 0x48u, &b0)) {
+			return -4;
+		}
+		if (b0 == b[0]) {
+			break;
+		}
+	}
+	*secs = (uint32_t)b[0] | ((uint32_t)b[1] << 8) | ((uint32_t)b[2] << 16) | ((uint32_t)b[3] << 24);
+	return 0;
+}
+
+/*
+ * Calibrated from live Xiaomi 17 (pudding) 3673e165 hardware boot:
+ *   2026-12-07T18:45:09+08:00 (UTC epoch 1796640309) -> PMK8850 raw=76551 s
+ *   offset = 1796640309 - 76551 = 1796563758 s.
+ * Override at boot via pudding_rtc_offset=<signed seconds> (0 disables sync).
+ */
+#define PK_DEFAULT_RTC_OFFSET 1796563758LL
+
+void pudding_rtc_init(void);
+void
+pudding_rtc_init(void)
+{
+	uint32_t raw = 0;
+	long long offset = PK_DEFAULT_RTC_OFFSET;
+	const int rc = pudding_rtc_read(&raw);
+	const bool custom = PE_parse_boot_argn("pudding_rtc_offset", &offset, sizeof(offset));
+	long long wall = 0;
+	if (rc == 0 && offset != 0) {
+		wall = (long long)raw + offset;
+	} else if (rc == 0 && raw >= 1577836800u) {
+		wall = (long long)raw;
+	}
+	if (wall >= 1577836800LL && wall < 4102444800LL) {
+		clock_set_calendar_microtime((clock_sec_t)wall, 0);
+	}
+	pk_log("[PURTC] rc=%d raw=%u off=%lld wall=%lld src=%s\n",
+	    rc, raw, offset, wall, custom ? "arg" : "cal");
+}
+
 void
 pudding_keys_init(void)
 {
@@ -239,6 +333,7 @@ pudding_keys_init(void)
 		return;
 	}
 	pk_started = true;
+	pudding_rtc_init();
 	(void)PE_parse_boot_argn("pudding_keys", &mask, sizeof(mask));
 	if (!mask) {
 		pk_log("[PUKEY] disabled\n");

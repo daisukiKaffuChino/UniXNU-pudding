@@ -32,6 +32,8 @@ volatile uint32_t native_legacy_gpu_fallbacks,native_legacy_gpu_last_status;
 static IOService *activeLegacyDisplay;
 extern "C" void pudding_fbcon_release_scanout(void);
 extern "C" void pudding_fbcon_mark(const char *);
+extern "C" void pudding_stall_trace_schedule(uint32_t swap_num);
+extern "C" void pudding_stall_trace_arm_wallclock(void);
 extern "C" void thread_call_func_delayed(void (*)(void *, void *), void *, uint64_t);
 extern "C" void clock_interval_to_deadline(uint32_t, uint32_t, uint64_t *);
 static void startPudispHeartbeat(void);
@@ -257,7 +259,12 @@ void native_legacy_copy_timing_observed(uint64_t ticks,uint64_t bytes) {
 }
 __attribute__((noinline)) void native_legacy_transfer_observed(IOReturn status,const void *request,uint64_t bytes) {
     native_legacy_transfer_calls=native_legacy_transfer_calls+1;
-    if(status==kIOReturnSuccess)native_legacy_swap_stage(2);
+    if(status==kIOReturnSuccess) {
+        native_legacy_swap_stage(2);
+        if(native_legacy_transfer_calls==2u || native_legacy_transfer_calls==4u) {
+            pudding_stall_trace_schedule(native_legacy_transfer_calls);
+        }
+    }
     native_legacy_transfer_status=status;native_legacy_transfer_request=(uintptr_t)request;native_legacy_transfer_bytes=bytes;
     static uint32_t logged,failures;
     if(status==kIOReturnSuccess) {
@@ -328,14 +335,29 @@ static volatile int pudispDumpBusy;
 static volatile uint32_t pudispDumpTotal;
 static char pudispDumpBuf[1536];
 static char pudispStateBuf[256];
+static char pudispTimelineBuf[1536];
+static char pudispPropsBuf[1536];
+static bool pudispPropsLogged;
 static void dumpClientsNow(void) {
     if(__atomic_exchange_n(&pudispDumpBusy,1,__ATOMIC_ACQUIRE)!=0)return;
+    if(!pudispPropsLogged) {
+        pudispPropsLogged=true;
+        if(native_legacy_properties_now(pudispPropsBuf,sizeof(pudispPropsBuf))>0) {
+            pudding_fbcon_mark("[PUDISP-PROPS]\n");
+            pudding_fbcon_mark(pudispPropsBuf);
+            pudding_fbcon_mark("\n");
+        }
+    }
     pudding_fbcon_mark("[PUDISP-CLIENTS]\n");
     if(native_legacy_clients_dump(pudispDumpBuf,sizeof(pudispDumpBuf))>0)pudding_fbcon_mark(pudispDumpBuf);
     if(native_legacy_state_words(pudispStateBuf,sizeof(pudispStateBuf))>0) {
         pudding_fbcon_mark("[PUDISP-STATE] ");
         pudding_fbcon_mark(pudispStateBuf);
         pudding_fbcon_mark("\n");
+    }
+    if(swapEventCount>0 && native_legacy_swap_timeline(pudispTimelineBuf,sizeof(pudispTimelineBuf))>0) {
+        pudding_fbcon_mark("[PUDISP-TIMELINE]\n");
+        pudding_fbcon_mark(pudispTimelineBuf);
     }
     __atomic_store_n(&pudispDumpBusy,0,__ATOMIC_RELEASE);
 }
@@ -349,23 +371,32 @@ static void pudispHbTick(void *,void *) {
     uint32_t n=__atomic_add_fetch(&pudispHbTicks,1u,__ATOMIC_RELAXED);
     uint32_t c2calls=0,c2fails=0;
     if(seenClientCount>=3){c2calls=seenClients[2].calls;c2fails=seenClients[2].fails;}
-    char line[192];
-    snprintf(line,sizeof(line),"[PUDISP-HB] n=%u swaps=%u ok=%u rej=%u copies=%llu ret=%u gen=%u/%u clients=%u c2=%u/%u\n",
+    uint64_t freq=0;__asm__ volatile("mrs %0, cntfrq_el0":"=r"(freq));
+    if(!freq)freq=19200000ull;
+    const uint64_t cn=native_legacy_copy_n;
+    const uint64_t cLastUs=cn?(native_legacy_copy_last*1000000ull/freq):0;
+    const uint64_t cMeanUs=cn?((native_legacy_copy_sum/cn)*1000000ull/freq):0;
+    const uint64_t cMaxUs=cn?(native_legacy_copy_max*1000000ull/freq):0;
+    char line[256];
+    snprintf(line,sizeof(line),"[PUDISP-HB] n=%u swaps=%u ok=%u rej=%u copies=%llu ret=%u gen=%u/%u copy_us=%llu/%llu/%llu vsync=%u/%llu/%llu clients=%u c2=%u/%u\n",
         n,native_legacy_swap_validation_calls,native_legacy_swap_accepted_count,native_legacy_swap_rejected_count,
-        (unsigned long long)native_legacy_copy_n,native_legacy_retirement_calls,
-        native_legacy_retired_generation,native_legacy_presented_generation,seenClientCount,c2calls,c2fails);
+        (unsigned long long)cn,native_legacy_retirement_calls,
+        native_legacy_retired_generation,native_legacy_presented_generation,
+        (unsigned long long)cLastUs,(unsigned long long)cMeanUs,(unsigned long long)cMaxUs,
+        vsyncHz,(unsigned long long)vsyncEvents[1],(unsigned long long)vsyncEvents[5],
+        seenClientCount,c2calls,c2fails);
     pudding_fbcon_mark(line);
     if(n==1u || n==3u || n==6u)dumpClientsNow();
-    if(n<12u) {
+    if(n<16u) {
         uint64_t deadline=0;
-        clock_interval_to_deadline(30u,1000000000u,&deadline);
+        clock_interval_to_deadline(15u,1000000000u,&deadline);
         thread_call_func_delayed(pudispHbTick,nullptr,deadline);
     }
 }
 static void startPudispHeartbeat(void) {
     if(__atomic_exchange_n(&pudispHbStarted,1,__ATOMIC_ACQ_REL)!=0)return;
     uint64_t deadline=0;
-    clock_interval_to_deadline(30u,1000000000u,&deadline);
+    clock_interval_to_deadline(15u,1000000000u,&deadline);
     thread_call_func_delayed(pudispHbTick,nullptr,deadline);
 }
 typedef IOReturn (*ExternalFn)(IOUserClient *,uint32_t,IOExternalMethodArguments *,IOExternalMethodDispatch *,OSObject *,void *);
@@ -624,6 +655,7 @@ void native_legacy_display_late_probe(void) {
                         }
                         finishUnitScalePolicy(true);
                         OSSafeReleaseNULL(displayTreeParent);
+                        pudding_stall_trace_arm_wallclock();
                         native_legacy_display_checkpoint();return;
                     }
                 }

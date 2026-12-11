@@ -1,5 +1,6 @@
 /* M2b: populate a writable tmpfs copy of the pinned 21H461 /private/var tree. */
 #include <libkern/libkern.h>
+#include <libkern/zlib.h>
 #include <mach/vm_param.h>
 #include <pexpert/pexpert.h>
 #include <sys/dirent.h>
@@ -38,6 +39,8 @@ struct pudding_var_overlay_entry {
 #include "pudding_var_overlay_manifest.h"
 
 extern int unlink1(vfs_context_t, vnode_t, user_addr_t, enum uio_seg, int);
+extern volatile int native_bindfs_boot_mount;
+extern int pudding_gpu_addon_memory(const uint8_t **data, uint64_t *bytes);
 extern int pudding_tz_authenticated_lower(vnode_t root, vnode_t lower);
 extern int pudding_caches_load_tmpfs(void);
 extern int pudding_caches_boot_prepare(user_addr_t scratch);
@@ -151,6 +154,31 @@ static const char var_overlay_skip_mig_plist[] =
     "<key>LastSystemVersion</key><string>21H461</string>"
     "<key>DMUserDataDisposition</key><dict><key>SyntheticDidUpgrade</key><false/><key>buildVersion</key><string>21H461</string></dict>"
     "</dict></plist>\n";
+static const char var_overlay_skip_global_mobile_path[] =
+    "/private/var/mobile/Library/Preferences/.GlobalPreferences.plist";
+static const char var_overlay_skip_global_root_dir[] =
+    "/private/var/root/Library/Preferences";
+static const char var_overlay_skip_global_root_path[] =
+    "/private/var/root/Library/Preferences/.GlobalPreferences.plist";
+static const char var_overlay_skip_global_plist[] =
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+    "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+    "<plist version=\"1.0\"><dict>"
+    "<key>AppleLanguages</key><array><string>zh-Hans-CN</string><string>zh-Hans</string><string>en-US</string></array>"
+    "<key>AppleLocale</key><string>zh_CN</string>"
+    "<key>AppleKeyboards</key><array><string>zh_Hans-Pinyin@sw=Pinyin-Simplified;hw=Automatic</string><string>en_US@sw=QWERTY;hw=Automatic</string><string>emoji@sw=Emoji</string></array>"
+    "<key>AppleLanguagesDidMigrate</key><string>21H461</string>"
+    "</dict></plist>\n";
+static const char var_overlay_gpu_backboardd_path[] =
+    "/private/var/mobile/Library/Preferences/com.apple.backboardd.plist";
+static const char var_overlay_gpu_backboardd_plist[] =
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+    "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+    "<plist version=\"1.0\"><dict>"
+    "<key>CAEnableDeepFramebuffer</key><false/>"
+    "<key>CAEnableFramebufferCompression</key><false/>"
+    "<key>CAEnableIOSurfaceCompression</key><false/>"
+    "</dict></plist>\n";
 static const char var_overlay_lite_plist[] =
     "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
     "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
@@ -160,6 +188,8 @@ static const char var_overlay_lite_plist[] =
     "<key>com.apple.CommCenter</key><true/>"
     "<key>com.apple.bluetoothd</key><true/>"
     "<key>com.apple.telephonyutilities.callservicesd</key><true/>"
+    "<key>com.apple.announced</key><true/>"
+    "<key>com.apple.chronod</key><true/>"
     "<key>com.apple.photoanalysisd</key><true/>"
     "<key>com.apple.mediaanalysisd</key><true/>"
     "<key>com.apple.mediastream.mstreamd</key><true/>"
@@ -178,6 +208,7 @@ static const char var_overlay_lite_plist[] =
     "<key>com.apple.passd</key><true/>"
     "<key>com.apple.mobile.obliteration</key><true/>"
     "<key>com.apple.coreduetd</key><true/>"
+    "<key>com.apple.routined</key><true/>"
     "<key>com.apple.PerfPowerServices</key><true/>"
     "<key>com.apple.PerfPowerServicesExtended</key><true/>"
     "<key>com.apple.perfpowermetricd</key><true/>"
@@ -913,10 +944,11 @@ var_overlay_write_lite_policy(vfs_context_t ctx)
 }
 
 static int
-var_overlay_write_mobile_pref(const char *path, const char *xml, int len, vfs_context_t ctx)
+var_overlay_write_pref(const char *path, const char *xml, int len, uid_t uid, gid_t gid, mode_t mode,
+    vfs_context_t ctx)
 {
     vnode_t vp = NULLVP;
-    int error = vnode_open(path, FWRITE | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600, 0, &vp, ctx);
+    int error = vnode_open(path, FWRITE | O_CREAT | O_TRUNC | O_NOFOLLOW, (int)mode, 0, &vp, ctx);
     if (!error && !pudding_var_overlay_owns(vp)) error = EAUTH;
     if (!error) {
         int resid = len;
@@ -928,9 +960,9 @@ var_overlay_write_mobile_pref(const char *path, const char *xml, int len, vfs_co
     if (!error) {
         struct vnode_attr attr;
         VATTR_INIT(&attr);
-        VATTR_SET(&attr, va_uid, 501);
-        VATTR_SET(&attr, va_gid, 501);
-        VATTR_SET(&attr, va_mode, 0600);
+        VATTR_SET(&attr, va_uid, uid);
+        VATTR_SET(&attr, va_gid, gid);
+        VATTR_SET(&attr, va_mode, mode);
         error = vnode_setattr(vp, &attr, ctx);
     }
     if (!error) error = VNOP_FSYNC(vp, MNT_WAIT, ctx);
@@ -939,6 +971,12 @@ var_overlay_write_mobile_pref(const char *path, const char *xml, int len, vfs_co
         if (!error) error = close_err;
     }
     return error;
+}
+
+static int
+var_overlay_write_mobile_pref(const char *path, const char *xml, int len, vfs_context_t ctx)
+{
+    return var_overlay_write_pref(path, xml, len, 501, 501, 0600, ctx);
 }
 
 __attribute__((noinline)) static int
@@ -953,6 +991,7 @@ var_overlay_write_skip_setup(proc_t p, user_addr_t scratch, vfs_context_t ctx)
     for (unsigned i = 0; !error && i < sizeof(var_overlay_skip_containers_dirs) / sizeof(var_overlay_skip_containers_dirs[0]); ++i) {
         error = var_overlay_mkdir(p, scratch, var_overlay_skip_containers_dirs[i], ctx);
     }
+    if (!error) error = var_overlay_mkdir(p, scratch, var_overlay_skip_global_root_dir, ctx);
     if (!error) error = var_overlay_write_mobile_pref(var_overlay_skip_purplebuddy_path,
         var_overlay_skip_purplebuddy_plist, (int)(sizeof(var_overlay_skip_purplebuddy_plist) - 1), ctx);
     if (!error) error = var_overlay_write_mobile_pref(var_overlay_skip_pb_nb_path,
@@ -963,9 +1002,433 @@ var_overlay_write_skip_setup(proc_t p, user_addr_t scratch, vfs_context_t ctx)
         var_overlay_skip_sb_plist, (int)(sizeof(var_overlay_skip_sb_plist) - 1), ctx);
     if (!error) error = var_overlay_write_mobile_pref(var_overlay_skip_mig_path,
         var_overlay_skip_mig_plist, (int)(sizeof(var_overlay_skip_mig_plist) - 1), ctx);
+    if (!error) error = var_overlay_write_pref(var_overlay_skip_global_mobile_path,
+        var_overlay_skip_global_plist, (int)(sizeof(var_overlay_skip_global_plist) - 1), 501, 501, 0644, ctx);
+    if (!error) error = var_overlay_write_pref(var_overlay_skip_global_root_path,
+        var_overlay_skip_global_plist, (int)(sizeof(var_overlay_skip_global_plist) - 1), 0, 0, 0644, ctx);
     if (!error) pudding_fbcon_mark("[PUSKIP] skip-setup prefs written\n");
     var_overlay_rc("PUSKIP rc", error);
     return error;
+}
+
+#define VAR_OVERLAY_GPU_INFLATE_CHUNK (256u * 1024u)
+
+static voidpf
+var_overlay_gpu_zalloc(voidpf opaque __unused, uInt items, uInt size)
+{
+    size_t bytes = (size_t)items * size + 16;
+    uint8_t *block = kalloc_data(bytes, Z_WAITOK | Z_ZERO);
+    if (!block) {
+        return Z_NULL;
+    }
+    memcpy(block, &bytes, sizeof(bytes));
+    return block + 16;
+}
+
+static void
+var_overlay_gpu_zfree(voidpf opaque __unused, voidpf address)
+{
+    uint8_t *block = (uint8_t *)address - 16;
+    size_t bytes = 0;
+    memcpy(&bytes, block, sizeof(bytes));
+    kfree_data(block, bytes);
+}
+
+__attribute__((noinline)) static int
+var_overlay_gpu_addon_mkdirs(proc_t p, user_addr_t scratch, const char *fullpath, vfs_context_t ctx)
+{
+    char dir[256];
+    if (strlcpy(dir, fullpath, sizeof(dir)) >= sizeof(dir)) {
+        return ENAMETOOLONG;
+    }
+    int error = var_overlay_mkdir(p, scratch, "/private/var/ngpu", ctx);
+    for (size_t i = sizeof("/private/var/ngpu") - 1; !error && dir[i]; ++i) {
+        if (dir[i] != '/') {
+            continue;
+        }
+        dir[i] = '\0';
+        error = var_overlay_mkdir(p, scratch, dir, ctx);
+        dir[i] = '/';
+    }
+    return error;
+}
+
+__attribute__((noinline)) static int
+var_overlay_gpu_addon_unpack_file(const char *path, const uint8_t *packed, uint64_t packed_size,
+    uint64_t raw_size, uint32_t mode, vfs_context_t ctx)
+{
+    vnode_t vp = NULLVP;
+    uint8_t *chunk = NULL;
+    z_stream stream;
+    bool stream_init = false;
+    int error = vnode_open(path, O_CREAT | O_TRUNC | FWRITE | O_NOFOLLOW, (int)(mode & 0777u), 0, &vp, ctx);
+    if (!error && !pudding_var_overlay_owns(vp)) {
+        error = EAUTH;
+    }
+    if (!error) {
+        chunk = kalloc_data(VAR_OVERLAY_GPU_INFLATE_CHUNK, Z_WAITOK);
+        if (!chunk) {
+            error = ENOMEM;
+        }
+    }
+    if (!error) {
+        memset(&stream, 0, sizeof(stream));
+        stream.zalloc = var_overlay_gpu_zalloc;
+        stream.zfree = var_overlay_gpu_zfree;
+        stream.next_in = (Bytef *)(uintptr_t)packed;
+        stream.avail_in = (uInt)packed_size;
+        if (inflateInit(&stream) != Z_OK) {
+            error = ENOMEM;
+        } else {
+            stream_init = true;
+        }
+    }
+    uint64_t written = 0;
+    while (!error) {
+        stream.next_out = chunk;
+        stream.avail_out = VAR_OVERLAY_GPU_INFLATE_CHUNK;
+        int zrc = inflate(&stream, Z_NO_FLUSH);
+        if (zrc != Z_OK && zrc != Z_STREAM_END) {
+            error = EINVAL;
+            break;
+        }
+        uint32_t have = VAR_OVERLAY_GPU_INFLATE_CHUNK - stream.avail_out;
+        if (have > 0) {
+            if (written + have > raw_size) {
+                error = EINVAL;
+                break;
+            }
+            int resid = (int)have;
+            error = vn_rdwr(UIO_WRITE, vp, (caddr_t)chunk, (int)have, (off_t)written,
+                UIO_SYSSPACE, IO_NOAUTH | IO_UNIT, vfs_context_ucred(ctx), &resid,
+                vfs_context_proc(ctx));
+            if (!error && resid) {
+                error = EIO;
+            }
+            if (!error) {
+                written += have;
+            }
+        }
+        if (zrc == Z_STREAM_END) {
+            if (written != raw_size || stream.avail_in != 0) {
+                error = EINVAL;
+            }
+            break;
+        }
+        if (have == 0 && stream.avail_in == 0) {
+            error = EINVAL;
+            break;
+        }
+    }
+    if (stream_init) {
+        inflateEnd(&stream);
+    }
+    if (chunk) {
+        kfree_data(chunk, VAR_OVERLAY_GPU_INFLATE_CHUNK);
+    }
+    if (!error) {
+        struct vnode_attr va;
+        VATTR_INIT(&va);
+        VATTR_SET(&va, va_uid, 0);
+        VATTR_SET(&va, va_gid, 0);
+        VATTR_SET(&va, va_mode, mode & 0777u);
+        error = vnode_setattr(vp, &va, ctx);
+    }
+    if (!error) {
+        error = VNOP_FSYNC(vp, MNT_WAIT, ctx);
+    }
+    if (vp) {
+        int close_err = vnode_close(vp, FWRITE, ctx);
+        if (!error) {
+            error = close_err;
+        }
+    }
+    return error;
+}
+
+__attribute__((noinline)) static void
+var_overlay_prepare_gpu_addon(proc_t p, user_addr_t scratch, vfs_context_t ctx)
+{
+    uint32_t enabled = 0;
+    if ((!PE_parse_boot_argn("sheng-gpu-addon", &enabled, sizeof(enabled)) || enabled != 1u) &&
+        (!PE_parse_boot_argn("pudding_gpu_addon", &enabled, sizeof(enabled)) || enabled != 1u)) {
+        return;
+    }
+    int pref_err = var_overlay_write_mobile_pref(var_overlay_gpu_backboardd_path,
+        var_overlay_gpu_backboardd_plist, (int)(sizeof(var_overlay_gpu_backboardd_plist) - 1), ctx);
+    var_overlay_rc("PUGPUADDON bbpref rc", pref_err);
+
+    const uint8_t *addon = NULL;
+    uint64_t bytes = 0;
+    if (!pudding_gpu_addon_memory(&addon, &bytes)) {
+        pudding_fbcon_mark("[PUGPU-ADDON] no /chosen/memory-map/GpuAddon\n");
+        var_overlay_rc("PUGPUADDON rc", ENOENT);
+        return;
+    }
+    uint32_t count = 0;
+    uint64_t total = 0;
+    if (bytes < 24 || memcmp(addon, "NGPUADD2", 8) != 0) {
+        pudding_fbcon_mark("[PUGPU-ADDON] bad header\n");
+        var_overlay_rc("PUGPUADDON rc", EINVAL);
+        return;
+    }
+    memcpy(&count, addon + 8, 4);
+    memcpy(&total, addon + 16, 8);
+    if (total != bytes || !count || count > 4096u) {
+        pudding_fbcon_mark("[PUGPU-ADDON] bad bounds\n");
+        var_overlay_rc("PUGPUADDON rc", EINVAL);
+        return;
+    }
+    uint64_t at = 24;
+    for (uint32_t i = 0; i < count; ++i) {
+        uint32_t name_bytes = 0, mode = 0;
+        uint64_t size = 0, packed = 0;
+        if (bytes - at < 24) {
+            var_overlay_rc("PUGPUADDON rc", EINVAL);
+            return;
+        }
+        memcpy(&name_bytes, addon + at, 4);
+        memcpy(&mode, addon + at + 4, 4);
+        memcpy(&size, addon + at + 8, 8);
+        memcpy(&packed, addon + at + 16, 8);
+        at += 24;
+        uint64_t name_padded = (name_bytes + 7ull) & ~7ull;
+        uint64_t packed_padded = (packed + 7ull) & ~7ull;
+        const char *name = (const char *)(addon + at);
+        if (name_bytes < 2 || name_bytes > 160 || bytes - at < name_padded ||
+            name[name_bytes - 1] != '\0' || strnlen(name, name_bytes) != name_bytes - 1 ||
+            name[0] == '/' || (mode & ~0777u) || size > INT32_MAX || !packed || packed > INT32_MAX ||
+            bytes - at - name_padded < packed_padded) {
+            var_overlay_rc("PUGPUADDON rc", EINVAL);
+            return;
+        }
+        for (uint32_t k = 0; k + 1 < name_bytes - 1; ++k) {
+            if (name[k] == '.' && name[k + 1] == '.') {
+                var_overlay_rc("PUGPUADDON rc", EINVAL);
+                return;
+            }
+        }
+        at += name_padded + packed_padded;
+    }
+    if (at != bytes) {
+        var_overlay_rc("PUGPUADDON rc", EINVAL);
+        return;
+    }
+
+    uint32_t written_files = 0;
+    uint64_t written_bytes = 0;
+    int error = 0;
+    at = 24;
+    for (uint32_t i = 0; !error && i < count; ++i) {
+        uint32_t name_bytes = 0, mode = 0;
+        uint64_t size = 0, packed = 0;
+        memcpy(&name_bytes, addon + at, 4);
+        memcpy(&mode, addon + at + 4, 4);
+        memcpy(&size, addon + at + 8, 8);
+        memcpy(&packed, addon + at + 16, 8);
+        at += 24;
+        const char *name = (const char *)(addon + at);
+        at += (name_bytes + 7ull) & ~7ull;
+        char path[256];
+        snprintf(path, sizeof(path), "/private/var/ngpu/%s", name);
+        error = var_overlay_gpu_addon_mkdirs(p, scratch, path, ctx);
+        if (!error) {
+            error = var_overlay_gpu_addon_unpack_file(path, addon + at, packed, size, mode, ctx);
+        }
+        if (!error) {
+            written_files++;
+            written_bytes += size;
+        }
+        at += (packed + 7ull) & ~7ull;
+    }
+    var_overlay_rc("PUGPUADDON unpack rc", error);
+    pudding_ufs_hex("PUGPUADDON files", written_files);
+    pudding_ufs_hex("PUGPUADDON bytes", written_bytes);
+    if (error) {
+        var_overlay_rc("PUGPUADDON rc", error);
+        return;
+    }
+
+    static const char ext_source[] = "/private/var/ngpu/addons";
+    static const char ext_point[] = "/System/Library/Extensions";
+    struct mount_args request = {
+        .type = scratch + 0x400,
+        .path = scratch + 0x420,
+        .flags = MNT_RDONLY | MNT_UNION,
+        .data = scratch + 0x500,
+    };
+    int32_t result = 0;
+    error = copyout("bindfs", request.type, 7);
+    if (!error) error = copyout(ext_point, request.path, sizeof(ext_point));
+    if (!error) error = copyout(ext_source, request.data, sizeof(ext_source));
+    if (!error) {
+        native_bindfs_boot_mount = 1;
+        error = mount(p, &request, &result);
+        native_bindfs_boot_mount = 0;
+    }
+    var_overlay_rc("PUGPUADDON mount rc", error);
+
+    int verify_err = error;
+    if (!verify_err) {
+        static const char *const checks[] = {
+            "/System/Library/Extensions/AGXMetalA10.bundle",
+            "/System/Library/Extensions/NativeAdrenoMetal.bundle/Info.plist",
+            "/System/Library/Extensions/NativeAdrenoMetal.bundle/NativeAdrenoMetal",
+            "/System/Library/Extensions/NativeAdrenoMetal.bundle/libvulkan_freedreno.dylib",
+            "/System/Library/Extensions/NativeAdrenoMetal.publish",
+            "/System/Library/Extensions/NativeAdrenoMetal.clients",
+        };
+        for (unsigned i = 0; !verify_err && i < sizeof(checks) / sizeof(checks[0]); ++i) {
+            vnode_t probe = NULLVP;
+            verify_err = vnode_lookup(checks[i], 0, &probe, ctx);
+            if (!verify_err && probe != NULLVP) {
+                vnode_put(probe);
+            }
+        }
+    }
+    var_overlay_rc("PUGPUADDON rc", verify_err);
+    if (!verify_err) {
+        pudding_fbcon_mark("[PUGPU-ADDON] NativeAdrenoMetal.bundle union-mounted over /System/Library/Extensions\n");
+    } else {
+        pudding_fbcon_mark("[PUGPU-ADDON] union mount/verify failed (continuing software fallback)\n");
+    }
+}
+
+static int
+var_overlay_write_root_file(const char *path, const char *xml, int len, vfs_context_t ctx)
+{
+    vnode_t vp = NULLVP;
+    int error = vnode_open(path, FWRITE | O_CREAT | O_TRUNC | O_NOFOLLOW, 0644, 0, &vp, ctx);
+    if (!error && !pudding_var_overlay_owns(vp)) error = EAUTH;
+    if (!error) {
+        int resid = len;
+        error = vn_rdwr(UIO_WRITE, vp, (caddr_t)(uintptr_t)xml, len, 0,
+            UIO_SYSSPACE, IO_NOAUTH | IO_UNIT, vfs_context_ucred(ctx), &resid,
+            vfs_context_proc(ctx));
+        if (!error && resid) error = EIO;
+    }
+    if (!error) {
+        struct vnode_attr attr;
+        VATTR_INIT(&attr);
+        VATTR_SET(&attr, va_uid, 0);
+        VATTR_SET(&attr, va_gid, 0);
+        VATTR_SET(&attr, va_mode, 0644);
+        error = vnode_setattr(vp, &attr, ctx);
+    }
+    if (!error) error = VNOP_FSYNC(vp, MNT_WAIT, ctx);
+    if (vp) {
+        int close_err = vnode_close(vp, FWRITE, ctx);
+        if (!error) error = close_err;
+    }
+    return error;
+}
+
+static int
+var_overlay_bindfs_union(proc_t p, user_addr_t scratch, const char *source, const char *point)
+{
+    struct mount_args request = {
+        .type = scratch + 0x400,
+        .path = scratch + 0x420,
+        .flags = MNT_RDONLY | MNT_UNION,
+        .data = scratch + 0x500,
+    };
+    int32_t result = 0;
+    int error = copyout("bindfs", request.type, 7);
+    if (!error) error = copyout(point, request.path, strlen(point) + 1);
+    if (!error) error = copyout(source, request.data, strlen(source) + 1);
+    if (!error) {
+        native_bindfs_boot_mount = 1;
+        error = mount(p, &request, &result);
+        native_bindfs_boot_mount = 0;
+    }
+    return error;
+}
+
+/*
+ * RAM-only /Library/Wallpaper phone-idiom catalog bridge (gated on pudding_phone_wall=1):
+ * iPadOS 21H461 ships only *~ipad.plist manifests while already shipping the device-neutral
+ * Stripe and iPhone-capable Bokeh collections. Under --phone-ui (iPhone11,2), PosterBoard and
+ * CollectionsPoster abort in WKWallpaperRepresentingCollectionsManager looking for
+ * Collections~iphone.plist / Collections.plist. Union-mount two tiny read-only bindfs overlays
+ * (/Library/Wallpaper/Collections first, then /Library/Wallpaper) so both lower collections
+ * and upper phone manifests are visible with zero changes to iosroot.img.
+ */
+__attribute__((noinline)) static void
+var_overlay_prepare_phone_wallpaper(proc_t p, user_addr_t scratch, vfs_context_t ctx)
+{
+    uint32_t enabled = 0;
+    if (!PE_parse_boot_argn("pudding_phone_wall", &enabled, sizeof(enabled)) || enabled != 1u) {
+        return;
+    }
+    static const char collections_plist[] =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+        "<plist version=\"1.0\"><dict><key>order</key><array>"
+        "<string>2939274C-F444-4AA8-806E-6E3FAFBA79B1</string>"
+        "<string>D4894D14-DB0F-4D04-AB02-07C39C5E5466</string>"
+        "</array></dict></plist>\n";
+    static const char default_wallpapers_plist[] =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+        "<plist version=\"1.0\"><dict><key>default</key><dict>"
+        "<key>collectionIdentifier</key><string>2939274C-F444-4AA8-806E-6E3FAFBA79B1</string>"
+        "<key>wallpaperIdentifier</key><integer>7390</integer>"
+        "</dict></dict></plist>\n";
+    static const char wallpapers_plist[] =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+        "<plist version=\"1.0\"><array><dict><key>wallpaperType</key><string>Dynamic</string></dict></array></plist>\n";
+
+    int error = var_overlay_mkdir(p, scratch, "/private/var/nwall", ctx);
+    if (!error) error = var_overlay_mkdir(p, scratch, "/private/var/nwall/root", ctx);
+    if (!error) error = var_overlay_mkdir(p, scratch, "/private/var/nwall/collections", ctx);
+    if (!error) error = var_overlay_write_root_file("/private/var/nwall/collections/Collections~iphone.plist",
+        collections_plist, (int)(sizeof(collections_plist) - 1), ctx);
+    if (!error) error = var_overlay_write_root_file("/private/var/nwall/collections/Collections.plist",
+        collections_plist, (int)(sizeof(collections_plist) - 1), ctx);
+    if (!error) error = var_overlay_write_root_file("/private/var/nwall/root/DefaultWallpapers~iphone.plist",
+        default_wallpapers_plist, (int)(sizeof(default_wallpapers_plist) - 1), ctx);
+    if (!error) error = var_overlay_write_root_file("/private/var/nwall/root/DefaultWallpapers.plist",
+        default_wallpapers_plist, (int)(sizeof(default_wallpapers_plist) - 1), ctx);
+    if (!error) error = var_overlay_write_root_file("/private/var/nwall/root/Wallpapers~iphone.plist",
+        wallpapers_plist, (int)(sizeof(wallpapers_plist) - 1), ctx);
+    if (!error) error = var_overlay_write_root_file("/private/var/nwall/root/Wallpapers.plist",
+        wallpapers_plist, (int)(sizeof(wallpapers_plist) - 1), ctx);
+    var_overlay_rc("PUWALL write rc", error);
+    if (!error) {
+        error = var_overlay_bindfs_union(p, scratch, "/private/var/nwall/collections", "/Library/Wallpaper/Collections");
+        var_overlay_rc("PUWALL col mount rc", error);
+    }
+    if (!error) {
+        error = var_overlay_bindfs_union(p, scratch, "/private/var/nwall/root", "/Library/Wallpaper");
+        var_overlay_rc("PUWALL root mount rc", error);
+    }
+    if (!error) {
+        static const char *const checks[] = {
+            "/Library/Wallpaper/DefaultWallpapers~ipad.plist",
+            "/Library/Wallpaper/DefaultWallpapers~iphone.plist",
+            "/Library/Wallpaper/DefaultWallpapers.plist",
+            "/Library/Wallpaper/Wallpapers~iphone.plist",
+            "/Library/Wallpaper/Collections/Collections~ipad.plist",
+            "/Library/Wallpaper/Collections/Collections~iphone.plist",
+            "/Library/Wallpaper/Collections/Collections.plist",
+            "/Library/Wallpaper/Collections/Stripe.wallpaperCollection",
+            "/Library/Wallpaper/Collections/Bokeh.wallpaperCollection",
+        };
+        for (unsigned i = 0; !error && i < sizeof(checks) / sizeof(checks[0]); ++i) {
+            vnode_t probe = NULLVP;
+            error = vnode_lookup(checks[i], 0, &probe, ctx);
+            if (!error && probe != NULLVP) {
+                vnode_put(probe);
+            }
+        }
+    }
+    var_overlay_rc("PUWALL rc", error);
+    if (!error) {
+        pudding_fbcon_mark("[PUWALL] phone wallpaper collections union-mounted over /Library/Wallpaper\n");
+    } else {
+        pudding_fbcon_mark("[PUWALL] phone wallpaper union mount failed (continuing)\n");
+    }
 }
 
 int
@@ -1134,6 +1597,10 @@ pudding_var_overlay_boot_prepare(proc_t p, user_addr_t scratch)
     phase = "skip-setup";
     error = var_overlay_write_skip_setup(p, scratch, ctx);
     if (error) goto out;
+    phase = "gpu-addon";
+    var_overlay_prepare_gpu_addon(p, scratch, ctx);
+    phase = "phone-wallpaper";
+    var_overlay_prepare_phone_wallpaper(p, scratch, ctx);
     phase = "complete";
     goto out;
 

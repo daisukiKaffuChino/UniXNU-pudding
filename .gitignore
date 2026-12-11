@@ -6,3 +6,4 @@ __pycache__/
 .DS_Store
 /scripts/vendor/*/compile.stderr.txt
 /scripts/vendor/*/compile-command.json
+/scripts/pudding_adreno840_*_fw.h

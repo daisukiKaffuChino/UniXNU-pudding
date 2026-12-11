@@ -1,15 +1,21 @@
 # pudding (Xiaomi 17) proprietary firmware inputs.
-# Format: path|sha256 (extract and hash before enabling; '-' prefix = optional)
+# Format: path|sha256 (extract from your own device; never commit binaries or generated *_fw.h dumps)
 #
-# GPU stage (from MIUI vendor image, paths per pandora data-a-live):
-# vendor/firmware_mnt/image/gen80200_gmu.bin|<sha256>
-# vendor/firmware_mnt/image/gen80200_sqe.fw|<sha256>
-# vendor/firmware_mnt/image/gen80200_aqe.fw|<sha256>
-# odm/firmware/gen80200_zap.mbn|<sha256>
+# Adreno 840v2 GPU firmware (extracted from retail Xiaomi 17 /vendor/firmware & /odm/firmware):
+# vendor/firmware/gen80200_gmu.bin|7e2f9381dbae6ba3eda632e51e07377a90a9549e2e164a033255ab4ecd431ba8
+# vendor/firmware/gen80200_sqe.fw|1f1c7bae8050a9910902ec42b3d741ff3a68bc21114dea966a502ade2a9b606d
+# vendor/firmware/gen80200_aqe.fw|ed7916ca84e663d63fa94b0d40cc8c222e362e6cff860c539a8cca30d3721b68
+# odm/firmware/gen80200_zap.mbn|de4cd87e0318548f48c01428f53f3a038d7e0eb163f22b44f72f8f53d5c0b6f2
 #
-# Touch stage (FocalTech primary; firmware loaded by IC vendor driver):
-# vendor/firmware/focaltech_p11u_fw.bin|<sha256>   (extract from /vendor/firmware on device)
+# WCN7860 Peach v2 Wi-Fi firmware (extracted from retail Xiaomi 17 /vendor/firmware_mnt/image/wlan/peach):
+# vendor/firmware_mnt/image/wlan/peach/amss20.bin|8d0ac09be5489393ed23c19ace3ea9e44ceff5e29c4bb75ea3d22acf26d92e8f
+# vendor/firmware_mnt/image/wlan/peach/aux_ucode20.elf|0bfe920400418e6339d72117f1d01c20843c09124a11e5b0cf41e94c54ac885e
+# vendor/firmware_mnt/image/wlan/peach/bd_p3.elf|e64059893d535a19c555772af8feab0e652261680335a45b8d837808623de8f4
+# vendor/firmware_mnt/image/wlan/peach/phy_ucode20.elf|17ccd5c6c6867957f71e00b92d20a73b0129463eb2895c17d3a604abaa3b8042
+# vendor/firmware_mnt/image/wlan/peach/qdss_trace_config_v2.cfg|4683d8683437a11172723dc5820801aaaf5eb082336875a7664142582cc90cbb
+# vendor/firmware_mnt/image/wlan/peach/regdb_xiaomi.bin|4145c2920063eea376f95402990d5dd9293607a4675daf3dffd176faad257739
 #
-# Alternates (production multi-sourcing; enable only if touch probe matches):
-# - recovery/root/odm/firmware/synaptics_spi_pudding.img   (Synaptics S3910P)
-# - recovery/root/odm/firmware/novatek_nt38773_pudding_fw_tm.bin (Novatek NT38773)
+# Touch stage (production multi-sourcing):
+# - recovery/root/odm/firmware/synaptics_spi_pudding.img (Synaptics S3910P)
+# - vendor/firmware/focaltech_p11u_fw.bin (FocalTech alternate)
+# - recovery/root/odm/firmware/novatek_nt38773_pudding_fw_tm.bin (Novatek NT38773 alternate)
