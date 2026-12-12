@@ -124,7 +124,14 @@ jobs:
         id: build-kernel
         working-directory: UniXNU
         run: |
-          ./unixnu build kernel -D "${{ github.workspace }}/device" --local-module "soc:sm8850=${{ github.workspace }}/device/soc/sm8850"
+          set -o pipefail
+          LOGDIR="out/pudding/ios-27.0.1-24A446/pudding_ios27/logs"
+          mkdir -p "$LOGDIR"
+          if ! ./unixnu build kernel -D "${{ github.workspace }}/device" --local-module "soc:sm8850=${{ github.workspace }}/device/soc/sm8850" 2>&1 | tee "$LOGDIR/step11-build.log"; then
+            TAIL="$(tail -n 30 "$LOGDIR/step11-build.log" | tr '\n' ' ' | sed 's/%/%25/g; s/\r//g')"
+            echo "::error title=Step 11 failed::${TAIL}"
+            exit 1
+          fi
 
       - name: Summarize prelink mapping report
         if: always()

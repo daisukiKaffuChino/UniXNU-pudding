@@ -30,7 +30,7 @@ findings = [
   "2026-11-30: board.toml kernel_args includes sheng-aks=1, offline-key-events=1 and offline-keystore=0 matching drivers/PuddingAksCallbacks.cpp; all three values verified in payload readback.",
   "2026-12-06/07: Combined offline AKS callbacks, tmpfs /private/var overlay, and lite disabled.plist achieved zero-crash iPadOS 17.7.11 Hello (e572dbba), full Batch 1+2 peripheral bring-up (eec46e74), and direct SpringBoard entry via pudding_skip_setup=1 (a0ad1296).",
   "2026-12-08/11: Upgraded AppleKeyStoreState to 309cf585 with native_aks_device_id() in drivers/PuddingAksCallbacks.cpp (accepting both aks=1 and sheng-aks=1), added .gitignore guards for local proprietary GPU firmware headers, and verified Simplified Chinese (zh-Hans-CN) default locale through SpringBoard (ebd231e6, 4e735228).",
-  "2026-12-12 (ios27 branch): Added iPhone17,2 (D94AP) iOS 27.0.1 (24A446, arm64e) profile, self-contained SM8850 SoC layer (with GIC AAPL,phandle and Aff2 0xffffff secondary reset patch), arm64e-capable build-pudding-aks-callbacks.py, and .github/workflows/macos-ios27.yml pinned to UniXNU 7b123793 (using absolute workspace paths on macos-26)."
+  "2026-12-12 (ios27 branch): Added iPhone17,2 (D94AP) iOS 27.0.1 (24A446, arm64e) profile, self-contained SM8850 SoC layer (with GIC AAPL,phandle, guarded sheng-platform-power context patch, and Aff2 0xffffff secondary reset patch), arm64e-capable build-pudding-aks-callbacks.py, and .github/workflows/macos-ios27.yml pinned to UniXNU 7b123793 (using absolute workspace paths and tee'd step11 build log with failure annotation)."
 ]
 completion = ["All source pins resolve; every selected component has a record; status shows the intended overrides and patch order."]
 limits = [
@@ -378,7 +378,7 @@ findings = [
   "2026-11-30: Fixture-only payload v3 FAT round-trip and dense RAMDisk ADT verified.",
   "2026-12-06/07: Added 0004-pudding-apple-keystore-state.patch and 0005-pudding-dt-interrupt-null-guards.patch; audited RAM-only wrappers e572dbba, eec46e74, and a0ad1296 (including lossless RAM-only ADT identity round-trip with byte-identical trustcache) booted cleanly via single fastboot boot.",
   "2026-12-11 (4e735228): Extended lossless ADT round-trip packaging to inject /arm-io/wlan and /chosen/mac-address-wifi0 while keeping trustcache byte-identical and Android slot _a completely untouched.",
-  "2026-12-12 (ios27 branch): Added xnu-12377 Stage 0 patch series (zzyd-sheng-audio-addon-mount, zzzz-sheng-ipados27-bringup with 47-bit T0SZ_USER=17, vmwait-dyld-pager-source-release, houji-initproc-fault-panic) and the 189-function / 22-data XnuPrelink reviewed fixture (patches/xnuprelink/fileset-pudding-24A446-symbols.json) for iPhone17,2 24A446 kernelcache fa07057b."
+  "2026-12-12 (ios27 branch): Verified all 86/86 ordered xnu-12377 patches apply cleanly against ac9718fb (including guarded sheng-platform-power.patch and weak-imported source-storage-runtime.patch before zzz-boot-progress and zzzz-sheng-ipados27-bringup) alongside the 189-function / 22-data XnuPrelink reviewed fixture (patches/xnuprelink/fileset-pudding-24A446-symbols.json) for iPhone17,2 24A446 kernelcache fa07057b."
 ]
 completion = ["Kernel and prelink succeed, payload contains all declared inputs, and the boot image matches the bootloader format and size limit."]
 limits = [
