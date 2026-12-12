@@ -1,0 +1,177 @@
+name: macOS iOS 27 arm64e kernel build
+
+# Builds the arm64e xnu-12377 kernel and prelinks it against the real iPhone17,2 (D94AP)
+# iOS 27.0.1 (24A446) MH_FILESET kernelcache on GitHub's macos-26 arm64 runner.
+# Keeps main branch (21H461) untouched; caches both XNU objects and .cache/fakeroot.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ios27]
+    paths:
+      - "board.toml"
+      - "feeds.toml"
+      - "configs/pudding_ios27_defconfig"
+      - "drivers/PuddingAksCallbacks.cpp"
+      - "dts/**"
+      - "soc/**"
+      - "profiles/**"
+      - "patches/xnu-12377/**"
+      - "patches/xnuprelink/**"
+      - "scripts/build-pudding-aks-callbacks.py"
+      - "scripts/install-os-profile.sh"
+      - ".github/workflows/macos-ios27.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios27-kernel-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  HOMEBREW_NO_AUTO_UPDATE: 1
+  HOMEBREW_NO_INSTALL_CLEANUP: 1
+  HOMEBREW_NO_ENV_HINTS: 1
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  kernel:
+    runs-on: macos-26
+    timeout-minutes: 240
+    env:
+      UNIXNU_DEVICE: ${{ github.workspace }}/device
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - name: Select Xcode 26 toolchain
+        run: |
+          if [ -d /Applications/Xcode_26.6.app/Contents/Developer ]; then
+            echo "DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer" >> "$GITHUB_ENV"
+          elif [ -d /Applications/Xcode.app/Contents/Developer ]; then
+            echo "DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer" >> "$GITHUB_ENV"
+          fi
+          ls -d /Applications/Xcode*.app || true
+
+      - name: Check out device repository (ios27)
+        uses: actions/checkout@v4
+        with:
+          path: device
+          persist-credentials: false
+
+      - name: Check out UniXNU at pinned main revision
+        uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU
+          ref: 7b1237932be1c66c85b39ddb702e1473deb1cc3b
+          submodules: recursive
+          path: UniXNU
+          persist-credentials: false
+
+      - name: Install host build tools
+        run: |
+          brew install llvm lld cmake ninja dtc mtools
+          if ! command -v unifdef >/dev/null; then
+            brew install unifdef
+            echo "$(brew --prefix unifdef)/bin" >> "$GITHUB_PATH"
+          fi
+          echo "/opt/homebrew/opt/llvm/bin" >> "$GITHUB_PATH"
+          echo "/opt/homebrew/opt/lld/bin" >> "$GITHUB_PATH"
+
+      - name: Report Xcode and toolchain versions
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+          xcrun clang --version | head -n 2
+          python3 --version
+
+      - name: Install iPhone17,2 iOS 27.0.1 (24A446) OS profile
+        run: bash device/scripts/install-os-profile.sh UniXNU
+
+      - name: Install XnuPrelink 24A446 reviewed symbols fixture
+        run: |
+          mkdir -p UniXNU/kits/XnuPrelink/fixtures
+          cp device/patches/xnuprelink/fileset-pudding-24A446-symbols.json UniXNU/kits/XnuPrelink/fixtures/
+          python3 -c '
+          import json
+          d = json.load(open("UniXNU/kits/XnuPrelink/fixtures/fileset-pudding-24A446-symbols.json"))
+          print("Fixture kernelcache:", d["inputs"]["kernelcache_sha256"])
+          print("Fixture functions:", len(d["functions"]), "data:", len(d["data"]), "sites:", len(d.get("sites", [])))
+          assert d["inputs"]["kernelcache_sha256"] == "fa07057bf34f33af1ec26681ad0c87c13e5aaa548a300740eddb0e92876e5f95"
+          '
+
+      - name: Configure and fetch pinned Apple/component sources
+        working-directory: UniXNU
+        run: |
+          ./unixnu defconfig pudding_ios27_defconfig -D ../device --local-module soc:sm8850=../device/soc/sm8850
+          ./unixnu fetch -D ../device --local-module soc:sm8850=../device/soc/sm8850
+          ./unixnu status --json -D ../device --local-module soc:sm8850=../device/soc/sm8850 | tee "$RUNNER_TEMP/status.json"
+
+      - name: Restore XNU build and fakeroot cache
+        id: xnu-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            UniXNU/out/pudding/ios-27.0.1-24A446/pudding_ios27/tree/build
+            UniXNU/out/pudding/ios-27.0.1-24A446/pudding_ios27/tree/.cache/fakeroot
+          key: pudding-ios27-xnu-v1-${{ hashFiles('device/board.toml','device/configs/pudding_ios27_defconfig','device/drivers/PuddingAksCallbacks.cpp','device/soc/**','device/profiles/**','device/patches/xnu-12377/**','device/scripts/build-pudding-aks-callbacks.py') }}
+          restore-keys: |
+            pudding-ios27-xnu-v1-
+
+      - name: Build arm64e xnu-12377 kernel and prelink 24A446 iPhone17,2 fileset
+        id: build-kernel
+        working-directory: UniXNU
+        run: |
+          ./unixnu build kernel -D ../device --local-module soc:sm8850=../device/soc/sm8850
+
+      - name: Summarize prelink mapping report
+        if: always()
+        working-directory: UniXNU
+        run: |
+          python3 - <<'PY'
+          import glob, json
+          for p in sorted(glob.glob("out/pudding/ios-27.0.1-24A446/pudding_ios27/kernel/*.json")):
+              print("===", p, "===")
+              d = json.load(open(p))
+              for k in ("mode", "format", "candidate_sha256", "candidate_bytes", "resolved", "unresolved", "stubbed", "missing"):
+                  if k in d:
+                      v = d[k]
+                      print(f"  {k}: {len(v) if isinstance(v, (list, dict)) else v}")
+          PY
+
+      - name: Save XNU build and fakeroot cache
+        if: always() && steps.xnu-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            UniXNU/out/pudding/ios-27.0.1-24A446/pudding_ios27/tree/build
+            UniXNU/out/pudding/ios-27.0.1-24A446/pudding_ios27/tree/.cache/fakeroot
+          key: pudding-ios27-xnu-v1-${{ hashFiles('device/board.toml','device/configs/pudding_ios27_defconfig','device/drivers/PuddingAksCallbacks.cpp','device/soc/**','device/profiles/**','device/patches/xnu-12377/**','device/scripts/build-pudding-aks-callbacks.py') }}
+
+      - name: Fetch and verify 24A446 OS trust caches
+        if: success()
+        working-directory: UniXNU
+        run: |
+          ./unixnu ipsw fetch StaticTrustCache "Cryptex1,SystemTrustCache" "Cryptex1,AppTrustCache" -D ../device --local-module soc:sm8850=../device/soc/sm8850
+          ls -la out/ipsw/24A446/
+
+      - name: Upload kernel, prelink report, and build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pudding-ios27-stage0-${{ github.run_id }}
+          retention-days: 7
+          if-no-files-found: warn
+          path: |
+            UniXNU/out/pudding/ios-27.0.1-24A446/pudding_ios27/kernel/kernel.macho
+            UniXNU/out/pudding/ios-27.0.1-24A446/pudding_ios27/kernel/*.json
+            UniXNU/out/pudding/ios-27.0.1-24A446/pudding_ios27/logs/*.log
+            UniXNU/out/pudding/ios-27.0.1-24A446/pudding_ios27/tree/build/pudding-aks-callbacks/build-report.json
+            UniXNU/out/ipsw/24A446/*.trustcache
+
+      - name: Remove Apple IPSW scratch inputs
+        if: always()
+        working-directory: UniXNU
+        run: rm -rf out/ipsw out/feeds

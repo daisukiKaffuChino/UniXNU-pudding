@@ -1,0 +1,5 @@
+# Board patch paths for xnu-12377 (Xiaomi 17 / pudding iOS 27.0.1 24A446 Stage 0).
+zzyd-sheng-audio-addon-mount.patch
+zzzz-sheng-ipados27-bringup.patch
+vmwait-dyld-pager-source-release.patch
+houji-initproc-fault-panic.patch

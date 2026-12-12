@@ -3,14 +3,14 @@ schema_version = 1
 [device]
 name = "pudding"
 soc = "SM8850"
-os_profile = "ipados-17.7.11-21H461"
-summary = "Xiaomi 17 (pudding / SM8850, iPadOS 17.7.11 21H461). Hardware-verified RAM-only boots through SpringBoard with Adreno 840v2 Metal/AGX acceleration, 120 Hz zero-copy DPU scanout + GPU fence sync, DSI0 Video Mode backlight, 8-core Oryon SMP + SCMI CPUFreq, Synaptics S3910P touch, PMK8850/TLMM buttons, RTC + BQ27z561 battery, and WCN7860 Wi-Fi with wifid live AP scanning."
+os_profile = "ios-27.0.1-24A446"
+summary = "Xiaomi 17 (pudding / SM8850, iOS 27.0.1 24A446 arm64e iPhone17,2 bring-up branch). All 8 Oryon cores hardware-verified for EL1 PAC (7f6a06bd: APA3=5 QARMA3+FEAT_FPAC, GPA3=1, BTI=1, 10/10 APIA..APGA keys_miss=0, pacia/autia/pacga pass=8/8). Stage 0 builds arm64e xnu-12377 + iPhone17,2 24A446 MH_FILESET prelink on macos-26 CI; main branch preserves the full iPadOS 17.7.11 21H461 desktop/GPU/Wi-Fi baseline."
 
 [[area]]
 id = "configuration"
 status = "implemented"
 components = ["ArmDTPlatform", "ArmCpu", "SoftwareAES", "XnuPrelink", "DarwinBoot", "AppleKeyStoreState"]
-paths = ["board.toml", "feeds.toml", "configs/**", "drivers/PuddingAksCallbacks.cpp", "scripts/build-pudding-aks-callbacks.py", "scripts/vendor/AppleKeyStoreState/**", ".gitmodules", ".github/**", ".gitignore"]
+paths = ["board.toml", "feeds.toml", "configs/**", "drivers/PuddingAksCallbacks.cpp", "scripts/build-pudding-aks-callbacks.py", "scripts/install-os-profile.sh", "scripts/vendor/AppleKeyStoreState/**", "profiles/**", "soc/**", ".gitmodules", ".github/**", ".gitignore"]
 inputs = [
   "SM8850 SoC inputs dual-verified from live Xiaomi 17 (pudding) DT/DTBO and SM8850 pandora cross-checks.",
   "iPadOS 17.7.11 (21H461) OS profile with prelinked crypto bootstrap and upgraded AppleKeyStoreState (309cf585) offline compatibility callbacks."
@@ -29,7 +29,8 @@ findings = [
   "bootimg header v4 confirmed (TWRP BoardConfig BOARD_BOOT_HEADER_VERSION=4, pagesize 4096, boot partition 0x6000000).",
   "2026-11-30: board.toml kernel_args includes sheng-aks=1, offline-key-events=1 and offline-keystore=0 matching drivers/PuddingAksCallbacks.cpp; all three values verified in payload readback.",
   "2026-12-06/07: Combined offline AKS callbacks, tmpfs /private/var overlay, and lite disabled.plist achieved zero-crash iPadOS 17.7.11 Hello (e572dbba), full Batch 1+2 peripheral bring-up (eec46e74), and direct SpringBoard entry via pudding_skip_setup=1 (a0ad1296).",
-  "2026-12-08/11: Upgraded AppleKeyStoreState to 309cf585 with native_aks_device_id() in drivers/PuddingAksCallbacks.cpp (accepting both aks=1 and sheng-aks=1), added .gitignore guards for local proprietary GPU firmware headers, and verified Simplified Chinese (zh-Hans-CN) default locale through SpringBoard (ebd231e6, 4e735228)."
+  "2026-12-08/11: Upgraded AppleKeyStoreState to 309cf585 with native_aks_device_id() in drivers/PuddingAksCallbacks.cpp (accepting both aks=1 and sheng-aks=1), added .gitignore guards for local proprietary GPU firmware headers, and verified Simplified Chinese (zh-Hans-CN) default locale through SpringBoard (ebd231e6, 4e735228).",
+  "2026-12-12 (ios27 branch): Added iPhone17,2 (D94AP) iOS 27.0.1 (24A446, arm64e) profile, self-contained SM8850 SoC layer (with GIC AAPL,phandle and Aff2 0xffffff secondary reset patch), arm64e-capable build-pudding-aks-callbacks.py, and .github/workflows/macos-ios27.yml pinned to UniXNU 7b123793."
 ]
 completion = ["All source pins resolve; every selected component has a record; status shows the intended overrides and patch order."]
 limits = [
@@ -66,7 +67,8 @@ findings = [
   "2026-11-30: Isolated DEBUG firmware build passed (UEFI HEAD 66421cb7bb5694843aec8de1ca3d1de4c20cca38, Mu_Basecore HEAD cfb93724a06ff86ff5ba971413368a7809ee42a5, 3,145,728-byte FV SHA-256 dfb1e5251b226a1a25ce6a5514b23d67f7e6a8edaa68f28a7fb4da05ef1a5d4d).",
   "2026-11-30: UniXNU bootimg embeds the payload FAT in the expanded Android kernel (destination 0xCD000000, limit 0xD1000000, RD_SIZE=0 for UFS root).",
   "2026-12-06/07: RAM-only Android v4 boot wrappers (e572dbba, eec46e74, a0ad1296) booted cleanly via fastboot boot and handed off GOP 1220x2656 @ 0xfc800000 into XNU and iPadOS userland.",
-  "2026-12-08/11: Documented verified SHA-256 digests in proprietary-files.txt for local stock Adreno 840v2 (gen80200_sqe.fw, gen80200_gmu.bin, gen80200_zap.mbn) and WCN7860 Peach v2 firmware (peach/amss20.bin, board-2.bin, regdb.bin, m3.bin, Data.msc, phy_ucode20.elf) used during live hardware bring-up."
+  "2026-12-08/11: Documented verified SHA-256 digests in proprietary-files.txt for local stock Adreno 840v2 (gen80200_sqe.fw, gen80200_gmu.bin, gen80200_zap.mbn) and WCN7860 Peach v2 firmware (peach/amss20.bin, board-2.bin, regdb.bin, m3.bin, Data.msc, phy_ucode20.elf) used during live hardware bring-up.",
+  "2026-12-12 (ios27 branch): Verified DarwinBoot in the 2026-11-30 SILICIUM_UEFI.fd (3325e35) predates arm64e MH_EXECUTE support (3c757340); scheduled local pudding SILICIUM_UEFI.fd rebuild with DarwinBoot 59fcf5d4 in parallel with macos-26 iOS 27 kernel CI."
 ]
 completion = ["Firmware image builds, enters UniXNU, publishes the framebuffer and preserves the documented memory reservations."]
 limits = [
@@ -100,7 +102,8 @@ procedure = [
 findings = [
   "2026-12-06 (296fc0e9): All 8 Oryon cores booted (steps=0,7,7,7,7,7,7,7, fail=0) and SCMI PDP0/PDP1 Method 2 fast-channel + TSENS initialized on first boot, but upstream ArmCpu.cpp inline asm ';' comments silently dropped msr icc_sgi1r_el1 (sgi=0), deadlocking 4 cores at 104.2C.",
   "2026-12-07 (eec46e74, RAM-only hardware pass): Fixing all 16 inline-asm newlines, switching to SGI 1, and lowering TSENS cap to 85/95/100C verified online=8, fail=0, psci=0, ipi=4746/4744 (sgi=11,2035,2105,585,1,4,2,1), and cool steady junction temperature 54.0C/54.4C (cold-boot peak 76.8C).",
-  "2026-12-08/11: Upgraded to ArmCpu 7620b651 in scripts/vendor/ArmCpu/ (fixing kSgiPpiEnable so SGI 1 stays enabled alongside SGI 0, and adding armcpu_spi_share() for live GPU/DPU/PCIe GIC SPI dispatch) — sustained across 120 Hz Metal + WCN7860 live sessions (ebd231e6, 4e735228)."
+  "2026-12-08/11: Upgraded to ArmCpu 7620b651 in scripts/vendor/ArmCpu/ (fixing kSgiPpiEnable so SGI 1 stays enabled alongside SGI 0, and adding armcpu_spi_share() for live GPU/DPU/PCIe GIC SPI dispatch) — sustained across 120 Hz Metal + WCN7860 live sessions (ebd231e6, 4e735228).",
+  "2026-12-12 (7f6a06bd, RAM-only hardware pass): 8-core EL1 PAC hardware gate passed 8/8 on Xiaomi 17 SM8850 Oryon — el=1, ID_AA64ISAR1_EL1=0x10111100311002, ID_AA64ISAR2_EL1=0x11005110 (APA3=5 QARMA3+FEAT_PAuth_Enhanced+FEAT_FPAC, GPA3=1, PAC_frac=1), ID_AA64PFR1_EL1=0x11010021 (BTI=1), all 10 APIA/APIB/APDA/APDB/APGA Lo/Hi registers read/write cleanly (keys_miss=0, HCR_EL2.APK=1), and pacia/autia/pacga verified identically across all 8 cores (c0..c7 ok=1, SUMMARY pass=8/8, HCR_EL2.API=1)."
 ]
 completion = ["Every enabled CPU reaches its entry checkpoint, timer/IPI handling works across all 8 cores, shared GIC SPIs dispatch cleanly, and SCMI CPUFreq + TSENS thermal throttling keep junction temperatures safe under load."]
 limits = [
@@ -374,7 +377,8 @@ procedure = [
 findings = [
   "2026-11-30: Fixture-only payload v3 FAT round-trip and dense RAMDisk ADT verified.",
   "2026-12-06/07: Added 0004-pudding-apple-keystore-state.patch and 0005-pudding-dt-interrupt-null-guards.patch; audited RAM-only wrappers e572dbba, eec46e74, and a0ad1296 (including lossless RAM-only ADT identity round-trip with byte-identical trustcache) booted cleanly via single fastboot boot.",
-  "2026-12-11 (4e735228): Extended lossless ADT round-trip packaging to inject /arm-io/wlan and /chosen/mac-address-wifi0 while keeping trustcache byte-identical and Android slot _a completely untouched."
+  "2026-12-11 (4e735228): Extended lossless ADT round-trip packaging to inject /arm-io/wlan and /chosen/mac-address-wifi0 while keeping trustcache byte-identical and Android slot _a completely untouched.",
+  "2026-12-12 (ios27 branch): Added xnu-12377 Stage 0 patch series (zzyd-sheng-audio-addon-mount, zzzz-sheng-ipados27-bringup with 47-bit T0SZ_USER=17, vmwait-dyld-pager-source-release, houji-initproc-fault-panic) and the 189-function / 22-data XnuPrelink reviewed fixture (patches/xnuprelink/fileset-pudding-24A446-symbols.json) for iPhone17,2 24A446 kernelcache fa07057b."
 ]
 completion = ["Kernel and prelink succeed, payload contains all declared inputs, and the boot image matches the bootloader format and size limit."]
 limits = [

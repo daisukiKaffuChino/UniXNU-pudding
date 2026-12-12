@@ -1,0 +1,145 @@
+// SPDX-License-Identifier: BSD-3-Clause
+// SM8850 (qcom,canoe) SoC include for UniXNU.
+// Values verified from TWO independent sources (2026-10-26):
+//   [P] data-a-live pandora (Xiaomi 17 Pro) live-device measurements
+//   [D] Xiaomi pudding (17) vendor DTB, dt-out/pudding-{0..7}.dts (dtc decompile)
+// All [P]/[D] pairs agree. Board dts enables nodes; default status = disabled.
+
+/ {
+    compatible = "qcom,sm8850";
+    #address-cells = <2>;
+    #size-cells = <2>;
+    interrupt-parent = <&gic>;
+
+    cpus {
+        #address-cells = <2>;
+        #size-cells = <0>;
+        timebase-frequency = <19200000>;
+
+        // Qualcomm Oryon: 6x prime (cluster0, variant 2) + 2x prime+ (cluster1, variant 3)
+        // [D] pudding-0.dts cpu@0..0x500 capacity 0x700 + cpu@10000/0x10100 capacity 0x766
+        cpu0: cpu@0 { device_type = "cpu"; compatible = "arm,armv8"; reg = <0 0>; enable-method = "psci"; };
+        cpu1: cpu@100 { device_type = "cpu"; compatible = "arm,armv8"; reg = <0 0x100>; enable-method = "psci"; };
+        cpu2: cpu@200 { device_type = "cpu"; compatible = "arm,armv8"; reg = <0 0x200>; enable-method = "psci"; };
+        cpu3: cpu@300 { device_type = "cpu"; compatible = "arm,armv8"; reg = <0 0x300>; enable-method = "psci"; };
+        cpu4: cpu@400 { device_type = "cpu"; compatible = "arm,armv8"; reg = <0 0x400>; enable-method = "psci"; };
+        cpu5: cpu@500 { device_type = "cpu"; compatible = "arm,armv8"; reg = <0 0x500>; enable-method = "psci"; };
+        cpu6: cpu@10000 { device_type = "cpu"; compatible = "arm,armv8"; reg = <0 0x10000>; enable-method = "psci"; };
+        cpu7: cpu@10100 { device_type = "cpu"; compatible = "arm,armv8"; reg = <0 0x10100>; enable-method = "psci"; };
+    };
+
+    // [P] PSCI 1.1, CPU_SUSPEND feature 0x3 (OS-coordinated + extended stateid)
+    psci { compatible = "arm,psci-1.0", "arm,psci-1.1"; method = "smc"; };
+
+    // [D] canoe reserved-memory floor (subset needed before UEFI FDT cut):
+    // hyp 0x80000000/0xe00000, aop 0x81c00000, cmd-db 0x81c60000, smem 0x81d00000,
+    // PIL mpss 0x8aa00000/0xeb00000, gpu_microcode(zap) 0x9959a000/0x2000,
+    // adspslpi 0xa1400000, xbl_ramdump 0xd7800000, tz 0xd8000000, llcc 0xff800000.
+    // Full 49-region table: pudding-plan/pudding-dtb-extract.md
+
+    soc {
+        compatible = "simple-bus";
+        #address-cells = <2>;
+        #size-cells = <2>;
+        ranges;
+
+        // [P][D] SM8850 GIC: GICD 0x17000000 (NOT sm8550's 0x17100000)
+        gic: interrupt-controller@17000000 {
+            compatible = "arm,gic-v3";
+            unixnu,adt-name = "intc";
+            reg = <0 0x17000000 0 0x10000>, <0 0x17080000 0 0x200000>;
+            #interrupt-cells = <4>;
+            #address-cells = <0>;
+            interrupt-controller;
+            redistributor-stride = <0 0x40000>;
+            AAPL,phandle = <1>;
+        };
+
+        // [P][D] timer 19.2MHz, PPI 13/14/11/10 -> INTID 29/30/27/26
+        timer {
+            compatible = "arm,armv8-timer";
+            interrupts = <1 13 0xff08>, <1 14 0xff08>, <1 11 0xff08>, <1 10 0xff08>;
+            clock-frequency = <19200000>;
+        };
+
+        // [P][D] UFS: ufs_mem 0x1d84000, ice 0x1d88000/0x18000, mcq_sqd 0x1da5000, mcq_vs 0x1da4000
+        // UFSHCI 4.0, CAP=0xd5c7031f, MEM_CFG=0 -> legacy single doorbell
+        // IRQ SPI 297 - live pudding /proc/interrupts 2026-10-27 (DTB image said 265: stale)
+        // Handoff state: HIBERN8 (needs DME_HIBERNATE_EXIT + WLUN START STOP UNIT ACTIVE)
+        ufs: ufshc@1d84000 {
+            compatible = "qcom,sm8850-ufshc";
+            unixnu,adt-name = "ufshc";
+            reg = <0 0x1d84000 0 0x3000>, <0 0x1d88000 0 0x18000>, <0 0x1da5000 0 0x2000>, <0 0x1da4000 0 0x10>;
+            reg-names = "ufs_mem", "ice", "mcq_sqd", "mcq_vs";
+            interrupts = <0 297 4 0>;
+            status = "disabled";
+        };
+
+        ufsphy: phy@1d80000 {
+            compatible = "qcom,sm8850-qmp-ufs-phy";
+            unixnu,adt-name = "ufsphy";
+            reg = <0 0x1d80000 0 0x2000>;
+            status = "disabled";
+        };
+
+        // [P][D] Adreno 840 v2: chipid 0x44050a01 (Mesa reports 0x44050a31), UBWC v6 mode 6
+        // IRQ: kgsl_3d0 SPI 336 (live pudding: "hfi" 336); the DTB image's 300/80 was stale
+        gpu: gpu@3d00000 {
+            compatible = "qcom,adreno-44050a01", "qcom,adreno";
+            reg = <0 0x3d00000 0 0x40000>, <0 0x3d50000 0 0x10000>, <0 0x3d61000 0 0x3000>, <0 0x3d9e000 0 0x2000>;
+            reg-names = "kgsl_3d0_reg_memory", "rscc", "cx_dbgc", "cx_misc";
+            interrupts = <0 336 4 0>;
+            interrupt-names = "kgsl_3d0_irq";
+            iommus = <&gpu_smmu 0 0>, <&gpu_smmu 1 0>;
+            status = "disabled";
+        };
+
+        // [P][D] gen8 GMU: gmu 0x3d37000/0x68000, ao_blk 0x3d40000; live pudding: gmu SPI 337
+        gmu: gmu@3d37000 {
+            compatible = "qcom,gen8-gmu";
+            reg = <0 0x3d37000 0 0x68000>, <0 0x3d40000 0 0x10000>, <0 0xb280000 0 0x10000>;
+            reg-names = "gmu", "gmu_ao_blk_dec0", "gmu_pdc";
+            interrupts = <0 337 4 0>;
+            interrupt-names = "gmu";
+            iommus = <&gpu_smmu 5 0>;
+            status = "disabled";
+        };
+
+        gpu_smmu: iommu@3da0000 {
+            compatible = "qcom,sm8850-smmu-500", "qcom,adreno-smmu", "qcom,smmu-500", "arm,mmu-500";
+            reg = <0 0x3da0000 0 0x40000>;
+            #iommu-cells = <2>;
+            status = "disabled";
+        };
+
+        // [P][D] apps SMMU: handoff-smrs 0x800-0x801 (display stream) pre-set by ABL.
+        // UFS stream 0x60 -> CB0 bypass configured by ABL. TBUs: anoc_1@16f2000,
+        // anoc_2@171e000, mdp_hf@17d0000, nsp@7d3000, lpass@7b3000.
+        apps_smmu: iommu@15000000 {
+            compatible = "qcom,sm8850-smmu-500", "qcom,smmu-500", "arm,mmu-500";
+            reg = <0 0x15000000 0 0x100000>;
+            #iommu-cells = <2>;
+            status = "disabled";
+        };
+
+        // [P] TLMM: real base 0x0f100000 (device tree 0x0f000000 is WRONG; wrong read = bus hang)
+        tlmm: pinctrl@f100000 {
+            compatible = "qcom,sm8850-tlmm";
+            reg = <0 0xf100000 0 0x100000>;
+            status = "disabled";
+        };
+
+        // [P][D] QUP4 SE0: touch SPI, GPI DMA only (fw 0x102), GPII1 window 0x1a14000
+        qup4_spi0: spi@1a80000 {
+            compatible = "qcom,sm8850-geni-spi";
+            reg = <0 0x1a80000 0 0x4000>;
+            status = "disabled";
+        };
+
+        // [P] PON via SPMI v2: arbiter 0xc400000, pmk8850 pon_hlos PPID 0x013 -> APID 465
+        // (pudding PON APID not yet in DTBO evidence; pandora value used until device test)
+
+        // [P][D] apps RSC drv-2 0x18920000 (rsc@18900000 + 0x20000), cmd-db 0x81c60000 region
+        // [P] IMEM cookie 0x14680000 (restart_reason +0x65c)
+    };
+};

@@ -4,51 +4,32 @@ schema_version = 2
 name = "pudding"
 soc = "SM8850"
 soc_source = "sm8850"
-os_profile = "ipados-17.7.11-21H461"
-# Live device 2026-10-27: ro.product.device=pudding, Android 17 (OS4.0.0.32.XPCCNXM),
-# bootloader unlocked, kernel 6.12.69-android16-4k, cpuid 0x0000046a348c0ce3.
-description = "Xiaomi 17 (pudding, qcom,canoe, SM8850)"
+os_profile = "ios-27.0.1-24A446"
+# Live device 2026-10-27..2026-12-12: Xiaomi 17 (pudding, SM8850 Oryon, 16 GB RAM).
+# 2026-12-12 [PUPAC] 8-core hardware pass (7f6a06bd): EL1, APA3=5 (QARMA3+FEAT_FPAC), GPA3=1, BTI=1,
+# 10/10 APIA..APGA keys_miss=0, pacia/autia/pacga pass=8/8 on all Oryon cores.
+description = "Xiaomi 17 (pudding, qcom,canoe, SM8850) — iOS 27.0.1 (24A446, arm64e, iPhone17,2) bring-up"
 kit = "pudding"
 
 [components]
-# Stage S1-S6 core path plus native storage. ShengUfs publishes the root IOMedia from
-# the window table; the APFS filesystem itself comes from the prelinked kernelcache
-# (com.apple.filesystems.apfs). All IDs are registered in UniXNU components.toml.
-include = ["ArmDTPlatform", "ArmCpu", "SoftwareAES", "RamBlock", "XnuPrelink", "DarwinBoot", "VerifiedRoot", "GopFramebuffer", "AppleKeyStoreState"]
-# Stage S7 additions (register new component IDs in upstream components.toml first):
-# "PuddingUfs", "PuddingKeyInputDxe", "PuddingHidInput", "FocalTouch", "QcomGeniSpi",
-# "Adreno840", "AdrenoMetal", "AdrenoPM4", "AdrenoFirmware", "ArmSmmu4K", "AirNir", "Sm8850Platform"
+# Stage 0 (iOS 27.0.1 arm64e kernel + fileset prelink + AppleKeyStoreState key wrapping).
+# Storage (SM8850 pinned-file ShengUfs), GopFramebuffer 27, touch/buttons, DPU, Adreno 840v2,
+# and WCN7860 Wi-Fi are layered on in Stages 1-4 once Stage 0 kernel entry is device-verified.
+include = ["ArmDTPlatform", "ArmCpu", "XnuPrelink", "DarwinBoot", "AppleKeyStoreState"]
 
 [kernel]
-defconfig = "pudding_defconfig"
-config_fragments = ["arch:configs/common.config", "soc:configs/sm8850.config", "os:configs/ipados.config"]
-patch_series = ["arch:patches/xnu/series", "soc:patches/xnu/series", "os:patches/xnu/series", "device:patches/xnu/series"]
-source_staging = ["stage-pudding-watchdog.py"]
-# archive_plan: every selected component with build_stage=kernel must appear.
-# Stage S1-S6 components (ArmDTPlatform/ArmCpu/SoftwareAES/AppleKeyStoreState/RamBlock);
-# VerifiedRoot is build_stage=payload, XnuPrelink is a tool, DarwinBoot/GopFramebuffer are firmware.
-# XNU_SOURCE_MOCKFS=y comes from the os profile (ipados.config) -> build-mockfs-fixture.py is required
-# for the mockfs_mountroot/mockfs_vfsops/mockfs_vnodeop_opv_desc link symbols.
+defconfig = "pudding_ios27_defconfig"
+config_fragments = ["arch:configs/common.config", "soc:configs/sm8850.config", "os:configs/ios.config"]
+patch_series = ["arch:patches/xnu/series", "soc:patches/xnu-12377/series", "os:patches/xnu/series", "device:patches/xnu-12377/series"]
 archives = [
   "build-corecrypto-14.py",
   "build-corecrypto-14.py --namespace",
   "component:ArmDTPlatform",
   "component:ArmCpu",
-  "component:SoftwareAES",
-  "build-software-aes-bindings.py",
-  "build-mockfs-fixture.py",
   "build-libpthread-kernel.py",
-  "build-pudding-watchdog.py",
   "component:AppleKeyStoreState",
   "build-pudding-aks-callbacks.py",
-  "component:RamBlock",
-  # ShengUfs / VirtioMmioBlock are intentionally NOT linked yet: NativeUfsBlock
-  # subclasses IOBlockStorageDevice, and that ABI lives only inside the prelinked
-  # IOStorageFamily kext. Aliasing it needs build/storage-abi/interface-audit.json,
-  # which upstream produces on macOS (xcrun dwarfdump + native-apfs-load-positive.macho);
-  # there is no kext symbol table in the shipped kernelcache to rebuild it on Linux.
-  # The pinned-file block device is therefore implemented on the BSD side instead:
-  # bsd/dev/pudding_ufs.c (own bdevsw + polled UFSHCI reads), like bsd/dev/pudding_rd.c.
+  "build-fileset-release-reference.py --tree . --lto",
 ]
 
 [device_tree]
@@ -68,18 +49,11 @@ ENABLE_SECUREBOOT = "1"
 DEVICE_MODEL = "pudding"
 MEMORY_PROTECTION = "TRUE"
 SHIP_MODE = "FALSE"
-BUILDID_STRING = "pudding-research"
+BUILDID_STRING = "pudding-ios27"
 
 [userdata]
-# MEASURED on the live device (KernelSU root, 2026-10-27):
-#   GPT (LBA unit = 4096 B): userdata first=3,535,360 last=128,627,706
-#   = 125,092,347 blocks = 512,378,253,312 B (477.2 GiB)
-#   cross-checked with /sys/class/block/sda34/{start,size} in 512 B sectors
-#   (28,282,880 / 1,000,738,776) and with the vendor DT /memory/superinfo:
-#   super_start_lba=0x3f200 (258,560), super_end_lba=0x35f1ff (3,535,359).
-#   GPT header: 512 b/sector image, 64 entries, backup table at LBA 128,627,711.
-#   Partition indices move between boots (sda/sdb LUN swap), so always match by
-#   GPT label, never by sdX index.
+# MEASURED on the live device (2026-10-27): userdata GPT range (4096 B sectors).
+# Pudding iOS 27 uses a standalone pinned file inside userdata (zero flashing / zero GPT edits).
 first_lba = 3535360
 last_lba = 128627706
 lba_bytes = 4096
@@ -87,62 +61,31 @@ windows = [{ name = "OS", component = "OS" }, { name = "SystemOS", component = "
 
 [payload]
 volume = "PUDDINGESP"
-size_mib = 64
-# 2026-10-28: 208 MiB does not fit anywhere usable. The UEFI side has no block
-# device of its own (ABL drops the boot-image ramdisk, see device-dump/logfs.bin),
-# so the payload volume is flashed into the *inactive* boot slot (boot_b, 96 MiB,
-# Android still boots from slot a) and read back by puddingPkg/Drivers/PuddingUfsDxe.
-# 64 MiB = kernel.macho (48.7 MiB) + ADT + slack.
+size_mib = 96
 loader = "firmware"
-title = "Boot"
-timeout = 60
-# Live device: 16 GB (MemTotal 15,447,504 kB). The 5 GiB window at 0x8C0000000 is the
-# pandora-proven candidate A; pudding DDR bank layout is not readable from the shell yet,
-# so keep this safe sub-window until the UEFI can dump the memory map.
+title = "iOS 27"
+timeout = 10
 dram_size = "0x140000000"
-# native-ufs-root=1 deferred: needs sheng-pmgr=2 + platform-power kernel integration (AMFI No PMGR panic guard in payload.py).
-# Re-enable at device bring-up once UniXNU-sm8850-common platform-power component + kernel archive are wired in.
-# 2026-10-30: serial/debug silenced so only pudding fbcon marks reach the framebuffer
-# (kprintf console output floods the screen with a single glyph). Restore serial=3 when
-# the kernel log itself needs reading.
-kernel_args = ["-v", "debug=0x8", "-enable_kprintf_spam", "kt_fixed_zones=120",
-               "-apfs_shared_datavolume", "rd=puddingufs0",
-               "pudding_logsecs=3", "pudding_reboot_after=600", "pudding_probe=0",
-               "pudding_noamfi=0", "sheng-aks=1", "offline-key-events=1",
-               "offline-keystore=0"]
-# Restore AMFI/Sandbox exec-label callbacks now original trust is loaded; retain mount enforcement.
-# Original trust now enables full native4k signature preparation; allow time to process all subcaches.
-# native-ufs-root=1 / native-ufs-probe=10 stay off until bsd/dev/pudding_ufs.c exists.
-
-# A packed scratch Data seed is supplied separately with --data-ramdisk. Pudding
-# has no selected persistent Data backend, so this volume is explicitly ephemeral.
-# [payload.install]
-# title = "Install and boot"
-# confirm = "ERASE all iPadOS user data and install again?"
-# confirm_titles = ["Erase Data, skip Hello, boot", "Erase Data, show Hello, boot"]
-# confirm_args = ["pudding-data-reset=1", "pudding-data-reset=2"]
+kernel_args = [
+  "-v", "serial=3", "debug=0x14e", "cpus=1",
+  "kt_fixed_zones=240",
+  "sheng-aks=1", "aks=1", "offline-key-events=1", "offline-keystore=0",
+]
 
 [payload.adt]
-chip_id = "207"
-# Match dram_size; revisit after live memory detection
-# 4.75 GiB: DarwinBoot insets its window by (Kernel.Base & 2 MiB - 1), so a
-# window equal to the whole 5 GiB bank never fits that bank.
+chip_id = "0x8140"
 owned_memory_size = "0x130000000"
-# OS volume of the iPadOS 17.7.11 build (apfs_vols2.py on the decoded image); the root
-# driver matches on this UUID so APFS mounts the right volume of the extent image.
-root_match_volume_uuid = "04769D26-2CA0-4825-B443-E2E5F88300F2"
-# Dense expansion publishes RAMDisk to built-in mdev (/dev/md0); PackedRAMDisk needs the NativeRamBlock ABI.
+root_match_volume_uuid = "E3F4AED0-4454-4D5B-833C-E27E99C4F67B"
 packed_data_ramdisk = false
 persistent_data = false
 unique_chip_id = "required"
 
 [bootimg]
-# Xiaomi 17 boot header v4 (TWRP BoardConfig: BOARD_BOOT_HEADER_VERSION=4, pagesize 4096)
 dtb_node = [{ path = "/reserved-memory/splash_region", props = [{ name = "label", type = "s", value = "cont_splash_region" }, { name = "reg", type = "x", value = ["0x0", "0xfc800000", "0x0", "0x2b00000"] }] }]
 
 [adt.product.string]
 model = "xiaomi,pudding"
-artwork-display-gamut = "sRGB"
+artwork-display-gamut = "P3"
 
 [adt.defaults.u32]
 sleep-disabled = 1
@@ -152,8 +95,6 @@ compatible = "buttons"
 device_type = "buttons"
 
 [adt.buttons.strings]
-# vol+ = TLMM GPIO 101 (verified in pudding DTB pinctrl + p11u dtbo gpio_keys);
-# power/vol- = PMK8850 PON (APID pending live verify, pandora value 465 assumed)
 button-names = ["hold", "voldown", "volup"]
 
 [adt.buttons.u32]

@@ -1,0 +1,9 @@
+# Xiaomi 17 (pudding / SM8850) Stage 0 iOS 27.0.1 (24A446, arm64e, iPhone17,2) bring-up.
+# Builds the arm64e xnu-12377 kernel with native PAC, 47-bit TTBR0 user VA (T0SZ_USER=17),
+# AppleKeyStoreState software key wrapping + pudding callbacks, and RELEASE-LTO fileset prelink.
+CONFIG_XNU_BUILD_ARCHIVES=y
+CONFIG_XNU_CRYPTO_BOOTSTRAP="source"
+CONFIG_XNU_DT_PANIC_REGION=y
+CONFIG_XNU_ARMVIRT_PLATFORM=n
+CONFIG_XNU_KERNEL_CHAINED_FIXUPS=y
+CONFIG_XNU_EXTRA_LD_ARCHIVES="-Wl,-force_load,{tree}/build/apple-key-store-state/libAppleKeyStoreState.a -Wl,-force_load,{tree}/build/pudding-aks-callbacks/libPuddingAksCallbacks.a"

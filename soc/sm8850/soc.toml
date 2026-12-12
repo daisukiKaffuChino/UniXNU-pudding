@@ -1,0 +1,10 @@
+schema_version = 2
+
+[soc]
+name = "sm8850"
+description = "Qualcomm SM8850 (Snapdragon 8 Elite Gen 5, qcom,canoe)"
+source_repository = "https://github.com/ianchb/sm8550-mainline"
+source_revision = "42f3b40c702abbc37c3a04c95af008cd283aeaf3"
+
+[components]
+include = ["ArmCpu", "ArmDTPlatform"]
