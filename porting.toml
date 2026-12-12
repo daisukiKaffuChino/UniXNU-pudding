@@ -403,7 +403,8 @@ procedure = ["Inspect zero-wrap persistent log rings read-only from Android afte
 findings = [
   "2026-11-23: PuddingWatchdog compatibility candidate and 21H461 selector-0 MonitoringDisabled path documented.",
   "2026-12-06/07: Persistent pinned-tail log ring captured complete zero-wrap logs across e572dbba, eec46e74, and a0ad1296.",
-  "2026-12-08/11: Added scripts/pudding_stall_trace.c for early-boot deadlock/fault attribution and scripts/pudding_usb.c + scripts/vendor/qcomusb/ for SM8850 DWC3 USB CDC / SMMU Page 0 auditing; persistent zero-wrap log rings captured full GPU/DPU/WCN7860/wifid telemetry across ebd231e6 and 4e735228 (423 KB / 10,185 lines)."
+  "2026-12-08/11: Added scripts/pudding_stall_trace.c for early-boot deadlock/fault attribution and scripts/pudding_usb.c + scripts/vendor/qcomusb/ for SM8850 DWC3 USB CDC / SMMU Page 0 auditing; persistent zero-wrap log rings captured full GPU/DPU/WCN7860/wifid telemetry across ebd231e6 and 4e735228 (423 KB / 10,185 lines).",
+  "2026-12-12 (7f6a06bd): 3-stage flush-isolated [PUPAC] diagnostic verified SM8850 EL1 PAC across all 8 Oryon cores (APA3=5, GPA3=1, BTI=1, 10/10 keys_miss=0, pacia/autia/pacga pass=8/8, seq=2884, 356 KB)."
 ]
 completion = ["Each claimed milestone has a reproducible command, a matching source/image revision and an accessible result."]
 limits = [
