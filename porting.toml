@@ -378,7 +378,7 @@ findings = [
   "2026-11-30: Fixture-only payload v3 FAT round-trip and dense RAMDisk ADT verified.",
   "2026-12-06/07: Added 0004-pudding-apple-keystore-state.patch and 0005-pudding-dt-interrupt-null-guards.patch; audited RAM-only wrappers e572dbba, eec46e74, and a0ad1296 (including lossless RAM-only ADT identity round-trip with byte-identical trustcache) booted cleanly via single fastboot boot.",
   "2026-12-11 (4e735228): Extended lossless ADT round-trip packaging to inject /arm-io/wlan and /chosen/mac-address-wifi0 while keeping trustcache byte-identical and Android slot _a completely untouched.",
-  "2026-12-12 (ios27 branch): Verified all 87/87 ordered xnu-12377 patches apply cleanly against ac9718fb (including pudding-stage0-weak-hooks.patch replacing static arm64e weak_import auth_ptr hooks with overridable __attribute__((weak)) no-op defaults) alongside the 189-function / 22-data XnuPrelink reviewed fixture (patches/xnuprelink/fileset-pudding-24A446-symbols.json) for iPhone17,2 24A446 kernelcache fa07057b."
+  "2026-12-12 (ios27 branch): Verified all 88/88 ordered xnu-12377 patches apply cleanly against ac9718fb (including sheng-platform-sleep.patch defining arm64_platform_sleep_hook for ArmCpu 7620b651 and pudding-stage0-weak-hooks.patch replacing static arm64e weak_import auth_ptr hooks with overridable __attribute__((weak)) defaults) alongside the 189-function / 22-data XnuPrelink reviewed fixture (patches/xnuprelink/fileset-pudding-24A446-symbols.json) for iPhone17,2 24A446 kernelcache fa07057b."
 ]
 completion = ["Kernel and prelink succeed, payload contains all declared inputs, and the boot image matches the bootloader format and size limit."]
 limits = [
