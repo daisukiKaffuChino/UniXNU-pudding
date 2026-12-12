@@ -88,7 +88,7 @@ jobs:
           python3 --version
 
       - name: Install iPhone17,2 iOS 27.0.1 (24A446) OS profile
-        run: bash device/scripts/install-os-profile.sh UniXNU
+        run: bash device/scripts/install-os-profile.sh "$PWD/UniXNU"
 
       - name: Install XnuPrelink 24A446 reviewed symbols fixture
         run: |
@@ -105,9 +105,9 @@ jobs:
       - name: Configure and fetch pinned Apple/component sources
         working-directory: UniXNU
         run: |
-          ./unixnu defconfig pudding_ios27_defconfig -D ../device --local-module soc:sm8850=../device/soc/sm8850
-          ./unixnu fetch -D ../device --local-module soc:sm8850=../device/soc/sm8850
-          ./unixnu status --json -D ../device --local-module soc:sm8850=../device/soc/sm8850 | tee "$RUNNER_TEMP/status.json"
+          ./unixnu defconfig pudding_ios27_defconfig -D "${{ github.workspace }}/device" --local-module "soc:sm8850=${{ github.workspace }}/device/soc/sm8850"
+          ./unixnu fetch -D "${{ github.workspace }}/device" --local-module "soc:sm8850=${{ github.workspace }}/device/soc/sm8850"
+          ./unixnu status --json -D "${{ github.workspace }}/device" --local-module "soc:sm8850=${{ github.workspace }}/device/soc/sm8850" | tee "$RUNNER_TEMP/status.json"
 
       - name: Restore XNU build and fakeroot cache
         id: xnu-cache
@@ -124,7 +124,7 @@ jobs:
         id: build-kernel
         working-directory: UniXNU
         run: |
-          ./unixnu build kernel -D ../device --local-module soc:sm8850=../device/soc/sm8850
+          ./unixnu build kernel -D "${{ github.workspace }}/device" --local-module "soc:sm8850=${{ github.workspace }}/device/soc/sm8850"
 
       - name: Summarize prelink mapping report
         if: always()
@@ -154,7 +154,7 @@ jobs:
         if: success()
         working-directory: UniXNU
         run: |
-          ./unixnu ipsw fetch StaticTrustCache "Cryptex1,SystemTrustCache" "Cryptex1,AppTrustCache" -D ../device --local-module soc:sm8850=../device/soc/sm8850
+          ./unixnu ipsw fetch StaticTrustCache "Cryptex1,SystemTrustCache" "Cryptex1,AppTrustCache" -D "${{ github.workspace }}/device" --local-module "soc:sm8850=${{ github.workspace }}/device/soc/sm8850"
           ls -la out/ipsw/24A446/
 
       - name: Upload kernel, prelink report, and build logs
