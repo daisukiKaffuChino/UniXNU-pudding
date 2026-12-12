@@ -128,8 +128,14 @@ jobs:
           LOGDIR="out/pudding/ios-27.0.1-24A446/pudding_ios27/logs"
           mkdir -p "$LOGDIR"
           if ! ./unixnu build kernel -D "${{ github.workspace }}/device" --local-module "soc:sm8850=${{ github.workspace }}/device/soc/sm8850" 2>&1 | tee "$LOGDIR/step11-build.log"; then
-            TAIL="$(tail -n 30 "$LOGDIR/step11-build.log" | tr '\n' ' ' | sed 's/%/%25/g; s/\r//g')"
+            TAIL="$(tail -n 25 "$LOGDIR/step11-build.log" | tr '\n' ' ' | sed 's/%/%25/g; s/\r//g')"
             echo "::error title=Step 11 failed::${TAIL}"
+            for EXTRA in out/pudding/ios-27.0.1-24A446/pudding_ios27/tree/build/xnu/fileset-reference/*/*-build.log "$LOGDIR"/kernel.log "$LOGDIR"/prelink.log; do
+              if [ -f "$EXTRA" ]; then
+                ETAIL="$(tail -n 30 "$EXTRA" | tr '\n' ' ' | sed 's/%/%25/g; s/\r//g')"
+                echo "::error title=$(basename "$EXTRA")::${ETAIL}"
+              fi
+            done
             exit 1
           fi
 
@@ -175,6 +181,7 @@ jobs:
             UniXNU/out/pudding/ios-27.0.1-24A446/pudding_ios27/kernel/kernel.macho
             UniXNU/out/pudding/ios-27.0.1-24A446/pudding_ios27/kernel/*.json
             UniXNU/out/pudding/ios-27.0.1-24A446/pudding_ios27/logs/*.log
+            UniXNU/out/pudding/ios-27.0.1-24A446/pudding_ios27/tree/build/xnu/fileset-reference/*/*.log
             UniXNU/out/pudding/ios-27.0.1-24A446/pudding_ios27/tree/build/pudding-aks-callbacks/build-report.json
             UniXNU/out/ipsw/24A446/*.trustcache
 

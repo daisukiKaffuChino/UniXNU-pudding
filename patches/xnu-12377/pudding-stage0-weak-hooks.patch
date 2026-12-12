@@ -1,0 +1,84 @@
+diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
+index 9b39a07..3c76f18 100644
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -567,6 +567,14 @@ native_mobile_graphics_load_probe(void)
+ }
+ #endif
+ 
++/* arm64e static kernel link: weak_import emits non-weak auth_ptr relocations; provide overridable weak defaults. */
++extern void native_source_storage_start(void);
++__attribute__((weak)) void native_source_storage_start(void) {}
++extern void boot_log_checkpoint(const char *tag);
++__attribute__((weak)) void boot_log_checkpoint(const char *tag __unused) {}
++extern volatile uint32_t boot_log_rounds;
++__attribute__((weak)) volatile uint32_t boot_log_rounds = 1;
++
+ void
+ bsd_init(void)
+ {
+@@ -795,30 +803,26 @@ bsd_init(void)
+ 	bsd_init_kprintf("calling vfsinit\n");
+ 	vfsinit();
+ 	/* Optional source storage runtime registers after the IOKit bootstrap. */
+-	extern void native_source_storage_start(void) __attribute__((weak_import));
+-	if (&native_source_storage_start)
+-		native_source_storage_start();
++	native_source_storage_start();
+ #if DEVELOPMENT || DEBUG
+-	extern void boot_log_checkpoint(const char *) __attribute__((weak_import));
+-	if (&boot_log_checkpoint) boot_log_checkpoint("bsd-apfs-load");
++	boot_log_checkpoint("bsd-apfs-load");
+ 	native_apfs_load_probe();
+-	if (&boot_log_checkpoint) boot_log_checkpoint("bsd-apfs-ready");
++	boot_log_checkpoint("bsd-apfs-ready");
+ 	{
+ 		/* With log=1, let the UFS log writer start first, so a failure in the display path below is logged. */
+-		extern volatile uint32_t boot_log_rounds __attribute__((weak_import));
+ 		int log = 0;
+-		if (&boot_log_rounds && PE_parse_boot_argn("log", &log, sizeof(log)) && log == 1) {
++		if (PE_parse_boot_argn("log", &log, sizeof(log)) && log == 1) {
+ 			for (int waited = 0; waited < 300 && !boot_log_rounds; waited++) {
+ 				IOSleep(100);
+ 			}
+ 		}
+ 	}
+-	if (&boot_log_checkpoint) boot_log_checkpoint("bsd-mobile-graphics-load");
++	boot_log_checkpoint("bsd-mobile-graphics-load");
+ 	native_mobile_graphics_load_probe();
+-	if (&boot_log_checkpoint) boot_log_checkpoint("bsd-mobile-graphics-ready");
+-	if (&boot_log_checkpoint) boot_log_checkpoint("bsd-iogpu-load");
++	boot_log_checkpoint("bsd-mobile-graphics-ready");
++	boot_log_checkpoint("bsd-iogpu-load");
+ 	native_iogpu_load_probe();
+-	if (&boot_log_checkpoint) boot_log_checkpoint("bsd-iogpu-ready");
++	boot_log_checkpoint("bsd-iogpu-ready");
+ #if defined(XNU_ADRENO_FIRMWARE_PROBE) && XNU_ADRENO_FIRMWARE_PROBE
+ 	extern void native_adreno_firmware_probe(void);
+ 	native_adreno_firmware_probe();
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+index 6e62e71..729aca6 100644
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -8236,7 +8236,10 @@ native_gpu_addon_mount(proc_t p, user_addr_t scratch, user_addr_t offset, const
+  * be part of the Data seed and the seed's persistent store survives a plugin rebuild. Missing directories below /private/var/ngpu are
+  * created. A malformed addon is refused as a whole; a file that cannot be written keeps its old content.
+  * Counters for the boot log: files in the addon (-1 none), files written, files already equal, failures and the last error. */
+-extern int native_ram_block_gpu_addon(const uint8_t **, uint64_t *) __attribute__((weak_import));
++extern int native_ram_block_gpu_addon(const uint8_t **, uint64_t *);
++__attribute__((weak)) int native_ram_block_gpu_addon(const uint8_t **data __unused, uint64_t *size __unused) { return 0; }
++extern int sheng_boot_watchdog_policy(void *, uint64_t);
++__attribute__((weak)) int sheng_boot_watchdog_policy(void *p __unused, uint64_t scratch __unused) { return 0; }
+ #include <libkern/zlib.h>
+ /* zlib's state, from kalloc with its size in front (the default allocator of the kernel's zlib is not meant for this). */
+ static voidpf
+@@ -9260,8 +9263,7 @@ load_init_program(proc_t p)
+ 	boot_progress_stage("temporary watchdog launch policy ready");
+ #else
+ 	/* Without BootProgress (iPadOS 27): the same launchd job policy, from the source storage archive. */
+-	extern int sheng_boot_watchdog_policy(void *, uint64_t) __attribute__((weak_import));
+-	if (sheng_boot_watchdog_policy) {
++	{
+ 		int policy_error = sheng_boot_watchdog_policy(p, (uint64_t)scratch_addr);
+ 		/* A full or unwritable Data volume (ENOSPC) only loses the job policy: boot on instead of a panic. */
+ 		if (policy_error) printf("sheng watchdog launch policy failed: %d (continuing)\n", policy_error);
