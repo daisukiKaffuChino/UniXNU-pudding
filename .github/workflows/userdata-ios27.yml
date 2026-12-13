@@ -85,10 +85,17 @@ jobs:
       - name: Fetch and decrypt OS image, then build Data seed
         working-directory: UniXNU
         run: |
-          OS_AEA="$(./unixnu ipsw fetch OS -D "${{ github.workspace }}/device" --local-module "soc:sm8850=${{ github.workspace }}/device/soc/sm8850" | tail -n 1)"
+          set -euo pipefail
+          LOG="$RUNNER_TEMP/step8.log"
+          : > "$LOG"
+          trap 'rc=$?; if [ "$rc" -ne 0 ] && [ -s "$LOG" ]; then TAIL="$(tail -n 25 "$LOG" | tr "\n" " " | sed "s/%/%25/g; s/\r//g")"; echo "::error title=Step 8 failed::${TAIL}"; fi' EXIT
+          OS_AEA="$(./unixnu ipsw fetch OS -D "${{ github.workspace }}/device" --local-module "soc:sm8850=${{ github.workspace }}/device/soc/sm8850" 2>&1 | tee -a "$LOG" | tail -n 1)"
+          echo "OS_AEA=$OS_AEA"
           test -f "$OS_AEA"
-          OS_DMG="$(PYTHONPATH=scripts python3 -c 'import sys; from pathlib import Path; from unixnu.ipsw import decrypt_aea; print(decrypt_aea(Path(sys.argv[1])))' "$OS_AEA")"
+          OS_DMG="$(PYTHONPATH=scripts python3 -c 'import sys; from pathlib import Path; from unixnu.ipsw import decrypt_aea; print(decrypt_aea(Path(sys.argv[1])))' "$OS_AEA" 2>&1 | tee -a "$LOG" | tail -n 1)"
+          echo "OS_DMG=$OS_DMG"
           test -f "$OS_DMG"
+          echo "OS_DMG=$OS_DMG" >> "$GITHUB_ENV"
           rm -f "$OS_AEA"
           mkdir -p "$RUNNER_TEMP/seed"
           python3 "${{ github.workspace }}/device/scripts/make-pudding-data-seed.py" \
@@ -98,25 +105,22 @@ jobs:
             --gib 8 \
             --build 24A446 \
             --skip-setup \
-            --zh-hans
+            --zh-hans 2>&1 | tee -a "$LOG"
           df -h "$GITHUB_WORKSPACE"
 
       - name: Fetch and decrypt SystemOS image, then build verified-root hash tables
         working-directory: UniXNU
         run: |
-          OS_DMG="$(python3 - <<'PY'
-          import json, pathlib
-          for r in pathlib.Path("out/ipsw/24A446").glob("*.dmg.json"):
-              d = json.loads(r.read_text())
-              if d.get("sha256") == "4b8719fe44a2b80cba9e108ebcec91b6b8a03a3c3ffe353befce3b100f2e6f25":
-                  print(r.with_suffix(""))
-                  break
-          PY
-          )"
+          set -euo pipefail
+          LOG="$RUNNER_TEMP/step9.log"
+          : > "$LOG"
+          trap 'rc=$?; if [ "$rc" -ne 0 ] && [ -s "$LOG" ]; then TAIL="$(tail -n 25 "$LOG" | tr "\n" " " | sed "s/%/%25/g; s/\r//g")"; echo "::error title=Step 9 failed::${TAIL}"; fi' EXIT
           test -f "$OS_DMG"
-          SYS_AEA="$(./unixnu ipsw fetch "Cryptex1,SystemOS" -D "${{ github.workspace }}/device" --local-module "soc:sm8850=${{ github.workspace }}/device/soc/sm8850" | tail -n 1)"
+          SYS_AEA="$(./unixnu ipsw fetch "Cryptex1,SystemOS" -D "${{ github.workspace }}/device" --local-module "soc:sm8850=${{ github.workspace }}/device/soc/sm8850" 2>&1 | tee -a "$LOG" | tail -n 1)"
+          echo "SYS_AEA=$SYS_AEA"
           test -f "$SYS_AEA"
-          SYS_DMG="$(PYTHONPATH=scripts python3 -c 'import sys; from pathlib import Path; from unixnu.ipsw import decrypt_aea; print(decrypt_aea(Path(sys.argv[1])))' "$SYS_AEA")"
+          SYS_DMG="$(PYTHONPATH=scripts python3 -c 'import sys; from pathlib import Path; from unixnu.ipsw import decrypt_aea; print(decrypt_aea(Path(sys.argv[1])))' "$SYS_AEA" 2>&1 | tee -a "$LOG" | tail -n 1)"
+          echo "SYS_DMG=$SYS_DMG"
           test -f "$SYS_DMG"
           rm -f "$SYS_AEA"
           mkdir -p "$RUNNER_TEMP/vroot"
@@ -125,21 +129,25 @@ jobs:
             --policies "${{ github.workspace }}/device/scripts/policies/ios-27.0.1-24A446" \
             --out "$RUNNER_TEMP/vroot" \
             "OS=$OS_DMG" \
-            "SystemOS=$SYS_DMG"
+            "SystemOS=$SYS_DMG" 2>&1 | tee -a "$LOG"
           cp "$RUNNER_TEMP/vroot/vroot-tables.json" "$RUNNER_TEMP/seed/"
           df -h "$GITHUB_WORKSPACE"
 
       - name: Build Version 2 SHNGROOT userdata image and verify pins
         working-directory: UniXNU
         run: |
+          set -euo pipefail
+          LOG="$RUNNER_TEMP/step10.log"
+          : > "$LOG"
+          trap 'rc=$?; if [ "$rc" -ne 0 ] && [ -s "$LOG" ]; then TAIL="$(tail -n 25 "$LOG" | tr "\n" " " | sed "s/%/%25/g; s/\r//g")"; echo "::error title=Step 10 failed::${TAIL}"; fi' EXIT
           ./unixnu userdata \
             -D "${{ github.workspace }}/device" \
             --local-module "soc:sm8850=${{ github.workspace }}/device/soc/sm8850" \
             --object "OS.vroot=$RUNNER_TEMP/vroot/OS.vroot" \
-            --object "SystemOS.vroot=$RUNNER_TEMP/vroot/SystemOS.vroot"
+            --object "SystemOS.vroot=$RUNNER_TEMP/vroot/SystemOS.vroot" 2>&1 | tee -a "$LOG"
           REPORT="$(find out/pudding -path '*/userdata/userdata-root.json' | head -1)"
           test -n "$REPORT" || { echo "::error::no userdata-root.json"; exit 1; }
-          python3 - "$REPORT" <<'PY'
+          python3 - "$REPORT" <<'PY' 2>&1 | tee -a "$LOG"
           import json, sys
           d = json.load(open(sys.argv[1]))
           print("image_bytes:", d["image_bytes"], "image_sha256:", d["image_sha256"])
@@ -158,12 +166,16 @@ jobs:
       - name: Split userdata-root.img for artifact upload and prune source image
         working-directory: UniXNU
         run: |
+          set -euo pipefail
+          LOG="$RUNNER_TEMP/step11.log"
+          : > "$LOG"
+          trap 'rc=$?; if [ "$rc" -ne 0 ] && [ -s "$LOG" ]; then TAIL="$(tail -n 25 "$LOG" | tr "\n" " " | sed "s/%/%25/g; s/\r//g")"; echo "::error title=Step 11 failed::${TAIL}"; fi' EXIT
           IMAGE="$(find out/pudding -path '*/userdata/userdata-root.img' | head -1)"
-          test -n "$IMAGE" || { echo "::error::no userdata-root.img"; exit 1; }
+          test -n "$IMAGE" || { echo "::error::no userdata-root.img" | tee -a "$LOG"; exit 1; }
           DIR="$(dirname "$IMAGE")"
           shasum -a 256 "$IMAGE" > "$RUNNER_TEMP/seed/SHA256SUMS.txt"
           mkdir -p "$DIR/parts/aa" "$DIR/parts/ab"
-          split -b 1900m -a 2 "$IMAGE" "$DIR/parts/chunk-"
+          split -b 1900m -a 2 "$IMAGE" "$DIR/parts/chunk-" 2>&1 | tee -a "$LOG"
           rm -f "$IMAGE"
           i=0
           for part in "$DIR"/parts/chunk-*; do
