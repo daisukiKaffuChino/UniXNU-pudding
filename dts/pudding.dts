@@ -10,7 +10,7 @@
     // Live pudding (2026-10-27): MemTotal 15,447,504 kB => 16 GB SKU.
     memory@0 {
         device_type = "memory";
-        reg = <0x8c 0x00000000 0x1 0x40000000>;
+        reg = <0x8 0xc0000000 0x1 0x40000000>;
     };
 
     // cont_splash_region: verified from p11u-family dtbo (fragment@179) and
@@ -35,8 +35,10 @@
 &cpu3 { status = "okay"; };
 &cpu4 { status = "okay"; };
 &cpu5 { status = "okay"; };
-&cpu6 { status = "okay"; };
-&cpu7 { status = "okay"; };
+// Cluster 1 (0x10000/0x10100, Aff2=1) aliases cpu0/cpu1 in upstream xnu-12377
+// ml_get_cpu_number() (0xFFFF mask); keep disabled until Stage 1 adds MPIDR_AFF2_MASK.
+&cpu6 { status = "disabled"; };
+&cpu7 { status = "disabled"; };
 
 // --- Stage S1-S6: storage + display handoff ---
 &ufs { status = "okay"; };

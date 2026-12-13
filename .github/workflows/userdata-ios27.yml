@@ -1,0 +1,205 @@
+name: macOS iOS 27 userdata and Data seed
+
+# Builds the unchanged iPhone17,2 (D94AP) iOS 27.0.1 (24A446) Version 2 SHNGROOT
+# userdata-root.img (OS + Cryptex1,SystemOS + OS.vroot + SystemOS.vroot) and a
+# packed skip-setup/zh-Hans-CN APFS Data seed (data-seed.dbr) on macos-26 CI.
+# Downloaded locally and placed at /data/local/tmp/ios27root.img (zero flashing).
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ios27]
+    paths:
+      - ".github/workflows/userdata-ios27.yml"
+      - "scripts/make-pudding-data-seed.py"
+      - "scripts/make-vroot-tables.py"
+      - "scripts/policies/ios-27.0.1-24A446/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios27-userdata-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  HOMEBREW_NO_AUTO_UPDATE: 1
+  HOMEBREW_NO_INSTALL_CLEANUP: 1
+  HOMEBREW_NO_ENV_HINTS: 1
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  userdata:
+    runs-on: macos-26
+    timeout-minutes: 240
+    env:
+      UNIXNU_DEVICE: ${{ github.workspace }}/device
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - name: Check out device repository (ios27)
+        uses: actions/checkout@v4
+        with:
+          path: device
+          persist-credentials: false
+
+      - name: Check out UniXNU at pinned revision
+        uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU
+          ref: 7b1237932be1c66c85b39ddb702e1473deb1cc3b
+          submodules: false
+          path: UniXNU
+          persist-credentials: false
+
+      - name: Fetch DarwinBoot helper for packed_ramdisk
+        working-directory: UniXNU
+        run: git submodule update --init --depth 1 drivers/DarwinBoot
+
+      - name: Install host tools
+        run: |
+          brew install blacktop/tap/ipsw
+          test -x /usr/bin/aea && echo "/usr/bin/aea present"
+          command -v hdiutil ipsw openssl python3
+          df -h "$GITHUB_WORKSPACE"
+
+      - name: Install iPhone17,2 iOS 27.0.1 (24A446) OS profile
+        run: bash device/scripts/install-os-profile.sh "$PWD/UniXNU"
+
+      - name: Configure and verify resolved profile
+        working-directory: UniXNU
+        run: |
+          ./unixnu defconfig pudding_ios27_defconfig -D "${{ github.workspace }}/device" --local-module "soc:sm8850=${{ github.workspace }}/device/soc/sm8850"
+          ./unixnu status --json -D "${{ github.workspace }}/device" --local-module "soc:sm8850=${{ github.workspace }}/device/soc/sm8850" | tee "$RUNNER_TEMP/status.json"
+          python3 - "$RUNNER_TEMP/status.json" <<'PY'
+          import json, sys
+          text = open(sys.argv[1]).read()
+          for needle in ("ios-27.0.1-24A446", "arm64e", "pudding_ios27"):
+              if needle not in text:
+                  sys.exit(f"::error::resolved status missing {needle}")
+          print("status resolves iPhone17,2 24A446 arm64e cleanly")
+          PY
+
+      - name: Fetch and decrypt OS image, then build Data seed
+        working-directory: UniXNU
+        run: |
+          OS_AEA="$(./unixnu ipsw fetch OS -D "${{ github.workspace }}/device" --local-module "soc:sm8850=${{ github.workspace }}/device/soc/sm8850" | tail -n 1)"
+          test -f "$OS_AEA"
+          OS_DMG="$(PYTHONPATH=scripts python3 -c 'import sys; from pathlib import Path; from unixnu.ipsw import decrypt_aea; print(decrypt_aea(Path(sys.argv[1])))' "$OS_AEA")"
+          test -f "$OS_DMG"
+          rm -f "$OS_AEA"
+          mkdir -p "$RUNNER_TEMP/seed"
+          python3 "${{ github.workspace }}/device/scripts/make-pudding-data-seed.py" \
+            --os-dmg "$OS_DMG" \
+            --tree "$PWD" \
+            --out "$RUNNER_TEMP/seed/data-seed.dbr" \
+            --gib 8 \
+            --build 24A446 \
+            --skip-setup \
+            --zh-hans
+          df -h "$GITHUB_WORKSPACE"
+
+      - name: Fetch and decrypt SystemOS image, then build verified-root hash tables
+        working-directory: UniXNU
+        run: |
+          OS_DMG="$(python3 - <<'PY'
+          import json, pathlib
+          for r in pathlib.Path("out/ipsw/24A446").glob("*.dmg.json"):
+              d = json.loads(r.read_text())
+              if d.get("sha256") == "4b8719fe44a2b80cba9e108ebcec91b6b8a03a3c3ffe353befce3b100f2e6f25":
+                  print(r.with_suffix(""))
+                  break
+          PY
+          )"
+          test -f "$OS_DMG"
+          SYS_AEA="$(./unixnu ipsw fetch "Cryptex1,SystemOS" -D "${{ github.workspace }}/device" --local-module "soc:sm8850=${{ github.workspace }}/device/soc/sm8850" | tail -n 1)"
+          test -f "$SYS_AEA"
+          SYS_DMG="$(PYTHONPATH=scripts python3 -c 'import sys; from pathlib import Path; from unixnu.ipsw import decrypt_aea; print(decrypt_aea(Path(sys.argv[1])))' "$SYS_AEA")"
+          test -f "$SYS_DMG"
+          rm -f "$SYS_AEA"
+          mkdir -p "$RUNNER_TEMP/vroot"
+          python3 "${{ github.workspace }}/device/scripts/make-vroot-tables.py" \
+            --unixnu "$PWD" \
+            --policies "${{ github.workspace }}/device/scripts/policies/ios-27.0.1-24A446" \
+            --out "$RUNNER_TEMP/vroot" \
+            "OS=$OS_DMG" \
+            "SystemOS=$SYS_DMG"
+          cp "$RUNNER_TEMP/vroot/vroot-tables.json" "$RUNNER_TEMP/seed/"
+          df -h "$GITHUB_WORKSPACE"
+
+      - name: Build Version 2 SHNGROOT userdata image and verify pins
+        working-directory: UniXNU
+        run: |
+          ./unixnu userdata \
+            -D "${{ github.workspace }}/device" \
+            --local-module "soc:sm8850=${{ github.workspace }}/device/soc/sm8850" \
+            --object "OS.vroot=$RUNNER_TEMP/vroot/OS.vroot" \
+            --object "SystemOS.vroot=$RUNNER_TEMP/vroot/SystemOS.vroot"
+          REPORT="$(find out/pudding -path '*/userdata/userdata-root.json' | head -1)"
+          test -n "$REPORT" || { echo "::error::no userdata-root.json"; exit 1; }
+          python3 - "$REPORT" <<'PY'
+          import json, sys
+          d = json.load(open(sys.argv[1]))
+          print("image_bytes:", d["image_bytes"], "image_sha256:", d["image_sha256"])
+          print("manifest_sha256:", d["manifest_sha256"])
+          windows = {w["name"]: w for w in d["windows"]}
+          assert windows["OS"]["sha256"] == "4b8719fe44a2b80cba9e108ebcec91b6b8a03a3c3ffe353befce3b100f2e6f25", windows
+          assert windows["SystemOS"]["sha256"] == "f6d10101770604271c332d27290a48558ceb34f041c4020aae07ee6ca80dbb1b", windows
+          objs = {o["name"]: o for o in d["objects"]}
+          assert "OS.vroot" in objs and "SystemOS.vroot" in objs, objs
+          print("Verified OS, SystemOS, OS.vroot, SystemOS.vroot inside Version 2 SHNGROOT manifest")
+          PY
+          cp "$REPORT" "$RUNNER_TEMP/seed/userdata-root.json"
+          rm -rf out/ipsw "$RUNNER_TEMP/vroot"
+          df -h "$GITHUB_WORKSPACE"
+
+      - name: Split userdata-root.img for artifact upload and prune source image
+        working-directory: UniXNU
+        run: |
+          IMAGE="$(find out/pudding -path '*/userdata/userdata-root.img' | head -1)"
+          test -n "$IMAGE" || { echo "::error::no userdata-root.img"; exit 1; }
+          DIR="$(dirname "$IMAGE")"
+          shasum -a 256 "$IMAGE" > "$RUNNER_TEMP/seed/SHA256SUMS.txt"
+          mkdir -p "$DIR/parts/aa" "$DIR/parts/ab"
+          split -b 1900m -a 2 "$IMAGE" "$DIR/parts/chunk-"
+          rm -f "$IMAGE"
+          i=0
+          for part in "$DIR"/parts/chunk-*; do
+            if [ "$i" -lt 4 ]; then mv "$part" "$DIR/parts/aa/"; else mv "$part" "$DIR/parts/ab/"; fi
+            i=$((i + 1))
+          done
+          (cd "$DIR/parts" && shasum -a 256 aa/chunk-* ab/chunk-*) >> "$RUNNER_TEMP/seed/SHA256SUMS.txt"
+          (cd "$RUNNER_TEMP/seed" && shasum -a 256 data-seed.dbr) >> "$RUNNER_TEMP/seed/SHA256SUMS.txt"
+          cp "$DIR/userdata-root.json" "$RUNNER_TEMP/seed/SHA256SUMS.txt" "$DIR/parts/aa/"
+          ls -lh "$DIR/parts/aa" "$DIR/parts/ab" "$RUNNER_TEMP/seed"
+          df -h "$GITHUB_WORKSPACE"
+
+      - name: Upload Data seed and manifest bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: pudding-ios27-seed-and-manifest-${{ github.run_id }}
+          path: ${{ runner.temp }}/seed/*
+          if-no-files-found: error
+          retention-days: 5
+
+      - name: Upload userdata chunks A
+        uses: actions/upload-artifact@v4
+        with:
+          name: pudding-ios27-userdata-aa-${{ github.run_id }}
+          path: UniXNU/out/pudding/*/*/userdata/parts/aa/*
+          if-no-files-found: error
+          retention-days: 5
+
+      - name: Upload userdata chunks B
+        uses: actions/upload-artifact@v4
+        with:
+          name: pudding-ios27-userdata-ab-${{ github.run_id }}
+          path: UniXNU/out/pudding/*/*/userdata/parts/ab/*
+          if-no-files-found: error
+          retention-days: 5
+
+      - name: Clean Apple IPSW scratch inputs
+        if: always()
+        run: rm -rf UniXNU/out/ipsw UniXNU/out/pudding "$RUNNER_TEMP/vroot" "$RUNNER_TEMP/seed"

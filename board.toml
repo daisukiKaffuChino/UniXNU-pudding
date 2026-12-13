@@ -89,6 +89,12 @@ artwork-display-gamut = "P3"
 
 [adt.defaults.u32]
 sleep-disabled = 1
+vmm-present = 1
+"kern.maxvnodes" = 33792
+
+[adt.chosen.u32]
+# SM8850 has no Apple CTRR; without this, ml_unsafe_kernel_text() asserts at machine_routines.c:3379 in DEVELOPMENT builds.
+kernel-ctrr-to-be-enabled = 0
 
 [adt.buttons.string]
 compatible = "buttons"
